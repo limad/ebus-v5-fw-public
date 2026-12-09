@@ -40,7 +40,10 @@ config EBUS_V5_LED_RX_GPIO
 
 config EBUS_V5_LED_ACTIVE_LOW
     bool "LED allumee a l'etat bas"
-    default n
+    default y
+    help
+        Constate sur le v5 (2026-12-10) : a l'etat haut par defaut, la LED
+        verte restait allumee et s'eteignait a chaque telegramme.
 
 config EBUS_V5_TX_GPIO
     int "Broche eBUS TX (inutilisee en LISTEN_ONLY)"
