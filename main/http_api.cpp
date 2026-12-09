@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "esp_app_desc.h"
+#include "esp_ota_ops.h"
 #include "esp_chip_info.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -24,6 +25,7 @@
 #endif
 
 namespace app {
+void otaRegister(httpd_handle_t server);  // ota.cpp
 namespace {
 
 constexpr const char* TAG = "http";
@@ -126,6 +128,9 @@ esp_err_t getStatus(httpd_req_t* req) {
   uint64_t syn;
   rescue::State st;
   rescue::Reason why;
+  bool rx_inv;
+  uint32_t rx_boot;
+  uint8_t rx_pct, rx_lvl;
   {
     Lock l;
     telegrams = shared().telegrams;
@@ -134,6 +139,10 @@ esp_err_t getStatus(httpd_req_t* req) {
     syn = shared().last_syn_ms;
     st = shared().rescue_state;
     why = shared().rescue_reason;
+    rx_inv = shared().rx_inverted;
+    rx_boot = shared().rx_boot_low_permille;
+    rx_pct = shared().rx_low_pct;
+    rx_lvl = shared().rx_level;
   }
   j.key("ebus").open('{').key("started").boolean(started);
   j.key("listen_only").boolean(kListenOnly);
@@ -141,7 +150,14 @@ esp_err_t getStatus(httpd_req_t* req) {
   j.key("last_syn_age_ms");
   if (syn) j.num(now > syn ? now - syn : 0); else j.null();
   j.key("telegrams").num(telegrams).key("errors").num(errors);
+  j.key("rx").open('{').key("inverted").boolean(rx_inv);
+  j.key("boot_low_permille").num(rx_boot);
+  j.key("low_pct").num(static_cast<uint32_t>(rx_pct));
+  j.key("level").num(static_cast<uint32_t>(rx_lvl)).close('}');
   j.close('}');
+  const esp_partition_t* run = esp_ota_get_running_partition();
+  j.key("ota").open('{').key("partition").str(run ? run->label : "?");
+  j.key("pending").boolean(otaPending()).close('}');
   j.key("rescue").open('{').key("state").str(rescue::toString(st));
   j.key("reason").str(rescue::toString(why));
   j.key("armed").boolean(false).key("simulation").boolean(true).close('}');
@@ -228,7 +244,8 @@ void httpStart() {
   cfg.max_open_sockets = 3;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 6144;
-  cfg.max_uri_handlers = 4;
+  cfg.max_uri_handlers = 6;
+  cfg.recv_wait_timeout = 10;  // s : envoi d'une image par le reseau
   httpd_handle_t server = nullptr;
   if (httpd_start(&server, &cfg) != ESP_OK) {
     ESP_LOGE(TAG, "serveur HTTP non demarre");
@@ -243,7 +260,9 @@ void httpStart() {
        .user_ctx = nullptr},
   };
   for (const auto& u : uris) httpd_register_uri_handler(server, &u);
-  ESP_LOGI(TAG, "API en lecture seule sur le port %d", cfg.server_port);
+  otaRegister(server);
+  ESP_LOGI(TAG, "API sur le port %d (lecture ; OTA et redemarrage avec jeton)",
+           cfg.server_port);
 }
 
 }  // namespace app

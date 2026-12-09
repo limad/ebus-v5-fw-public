@@ -17,3 +17,17 @@ $docker_cmd run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
     -D SDKCONFIG="build-$variant/sdkconfig" \
     -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.$variant" \
     build size
+
+# Signature pour la mise a jour reseau (cle hors depot, keys/). Sans cle
+# (CI), l'image reste non signee : flashable en USB, refusee par l'OTA.
+key="keys/signing_key.pem"
+bin="build-$variant/ebus-v5-fw.bin"
+if [ -f "$root/$key" ]; then
+  $docker_cmd run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$root:/project" -w /project "$image" \
+    espsecure sign-data --version 2 --keyfile "$key" \
+      --output "build-$variant/ebus-v5-fw-signed.bin" "$bin"
+  echo "image signee : build-$variant/ebus-v5-fw-signed.bin"
+else
+  echo "pas de cle $key : image non signee (refusee par la mise a jour reseau)" >&2
+fi

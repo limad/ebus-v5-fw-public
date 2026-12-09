@@ -9,6 +9,9 @@
 
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "observe/seen.hpp"
+#include "esp_rom_sys.h"
+#include "driver/gpio.h"
 #include "esp_random.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
@@ -34,6 +37,11 @@ namespace {
 constexpr const char* TAG = "ebus-v5";
 constexpr uint8_t kOwn = 0x37;  // notre adresse maitre (03, 10, 31 prises)
 constexpr UBaseType_t kQueueLen = 32;
+#if CONFIG_EBUS_V5_LISTEN_ONLY
+constexpr bool kListenOnly = true;
+#else
+constexpr bool kListenOnly = false;
+#endif
 
 StaticQueue_t s_queue_buf;
 uint8_t s_queue_storage[kQueueLen * sizeof(glue::Event)];
@@ -69,7 +77,41 @@ void onTrace(const ebus::BusEventInfo& info) {
   if (glue::isSyn(info.byte)) s_last_syn_ms.store(nowMs());
 }
 
-bool startListening(ebus::Controller& controller) {
+// Part du temps (pour mille) ou la broche RX est basse, mesuree pendant
+// duration_ms avant le demarrage du bus (la bibliotheque reconfigure ensuite
+// la broche).
+uint32_t sampleRxLowPermille(uint32_t duration_ms) {
+  const auto pin = static_cast<gpio_num_t>(CONFIG_EBUS_V5_RX_GPIO);
+  gpio_config_t c = {};
+  c.pin_bit_mask = 1ULL << CONFIG_EBUS_V5_RX_GPIO;
+  c.mode = GPIO_MODE_INPUT;
+  c.pull_up_en = GPIO_PULLUP_ENABLE;
+  c.pull_down_en = GPIO_PULLDOWN_DISABLE;
+  c.intr_type = GPIO_INTR_DISABLE;
+  if (gpio_config(&c) != ESP_OK) return 0;
+  uint32_t low = 0, n = 0;
+  const int64_t end = esp_timer_get_time() + int64_t{duration_ms} * 1000;
+  while (esp_timer_get_time() < end) {
+    if (gpio_get_level(pin) == 0) ++low;
+    ++n;
+    esp_rom_delay_us(50);
+  }
+  return n ? low * 1000 / n : 0;
+}
+
+bool rxInverted(uint32_t low_permille) {
+#if CONFIG_EBUS_V5_RX_INVERTED
+  (void)low_permille;
+  return true;
+#elif CONFIG_EBUS_V5_RX_NORMAL
+  (void)low_permille;
+  return false;
+#else
+  return observe::rxLooksInverted(low_permille);
+#endif
+}
+
+bool startListening(ebus::Controller& controller, bool rx_invert) {
   ebus::EbusConfig cfg;
   cfg.runtime.address = 0xff;  // aucune adresse utile : on n'emet pas
   // (esclave associe 0x04 : absent de ce bus, cf. ebusctl info)
@@ -83,6 +125,7 @@ bool startListening(ebus::Controller& controller) {
   cfg.bus.uart_port = UART_NUM_1;  // UART0 = IO20/21, les LED du v5
   cfg.bus.rx_pin = CONFIG_EBUS_V5_RX_GPIO;
   cfg.bus.tx_pin = CONFIG_EBUS_V5_TX_GPIO;  // jamais route (correctif RX seul)
+  cfg.bus.rx_invert = rx_invert;  // correctif 0003
   cfg.bus.timer_group = 1;
   cfg.bus.timer_idx = 0;
   if (!controller.configure(cfg)) return false;
@@ -144,8 +187,17 @@ extern "C" void app_main() {
   static rescue::Rescue rescue(params, rng, nowMs());
 
 #if CONFIG_EBUS_V5_LISTEN_ONLY
+  const uint32_t rx_low = sampleRxLowPermille(400);
+  const bool rx_inv = rxInverted(rx_low);
+  ESP_LOGI(TAG, "RX IO%d bas %" PRIu32 " pour mille au repos : ligne %s",
+           CONFIG_EBUS_V5_RX_GPIO, rx_low, rx_inv ? "inversee" : "normale");
+  {
+    app::Lock l;
+    s_shared.rx_inverted = rx_inv;
+    s_shared.rx_boot_low_permille = rx_low;
+  }
   static ebus::Controller controller;
-  if (startListening(controller)) {
+  if (startListening(controller, rx_inv)) {
     s_controller = &controller;
     app::Lock l;
     s_shared.bus_started = true;
@@ -164,9 +216,9 @@ extern "C" void app_main() {
   // HTTP, sinon la file s_events deborde.
   vTaskPrioritySet(nullptr, 6);
 
-  // Demarrage arrive jusqu'ici : l'image est gardee (retour arriere sinon).
-  // TODO E8 : ne valider qu'apres 2 min de bus sain (conception §7).
-  esp_ota_mark_app_valid_cancel_rollback();
+  // Une image installee par le reseau n'est validee qu'une fois le bus et le
+  // Wi-Fi en marche (otaBootTick) ; sinon retour a la precedente.
+  app::otaInit();
   ESP_ERROR_CHECK(esp_task_wdt_add(nullptr));
 
   rescue::State last_state = rescue.state();
@@ -174,6 +226,11 @@ extern "C" void app_main() {
   uint64_t last_lib_check = nowMs();
   uint32_t lib_dropped_seen = 0;
   uint32_t telegrams = 0, errors = 0;
+  // Diagnostic RX : niveau de la broche echantillonne a chaque tour (100 ms),
+  // part du temps a l'etat bas sur les 100 derniers tours.
+  uint8_t rx_ring[100] = {};
+  size_t rx_idx = 0;
+  uint32_t rx_lows = 0;
 
   for (;;) {
     const uint64_t now = nowMs();
@@ -214,6 +271,24 @@ extern "C" void app_main() {
       }
     }
     if (s_lost.exchange(false)) rescue.onEventsLost(now);
+    {
+      const uint8_t low =
+          gpio_get_level(static_cast<gpio_num_t>(CONFIG_EBUS_V5_RX_GPIO)) == 0;
+      rx_lows = rx_lows - rx_ring[rx_idx] + low;
+      rx_ring[rx_idx] = low;
+      rx_idx = (rx_idx + 1) % sizeof rx_ring;
+      app::Lock l;
+      s_shared.rx_level = low ? 0 : 1;
+      s_shared.rx_low_pct = static_cast<uint8_t>(rx_lows);
+    }
+    {
+      bool started;
+      {
+        app::Lock l;
+        started = s_shared.bus_started;
+      }
+      app::otaBootTick(now, started || !kListenOnly);
+    }
     const uint64_t syn = s_last_syn_ms.load();
     if (syn != 0) rescue.onSyn(syn);
 

@@ -144,3 +144,10 @@ TEST_CASE("json : tampon de capacite nulle refuse", "[observe]") {
   CHECK_FALSE(j.flush());
   CHECK(c.out.empty());
 }
+
+TEST_CASE("polarite de la ligne RX", "[observe][rx]") {
+  CHECK_FALSE(observe::rxLooksInverted(0));    // non branche (tirage haut)
+  CHECK_FALSE(observe::rxLooksInverted(120));  // bus charge, ligne normale
+  CHECK(observe::rxLooksInverted(950));        // repos lu bas : inversee
+  CHECK_FALSE(observe::rxLooksInverted(500));
+}

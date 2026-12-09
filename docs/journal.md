@@ -111,3 +111,35 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
   priorite de la boucle, reconnexion Wi-Fi espacee, console NVS sans panique,
   `compare_e1` (redemarrage d'ebusd, journal tronque).
 - 72/72 tests hote ; v5 mis a jour (LISTEN_ONLY), API valide, hors bus.
+
+## E1, partie 4 : premier branchement au bus, ligne RX — 2026-12-09/10
+
+- Branchement en parallele de la passerelle v6, sur les memes bornes. Pendant
+  la manipulation, la v6 a ete debranchee (box sans bus 23:22-23:30), puis
+  rebranchee. Le v5 n'a pas perturbe le bus (aucune trame de lui vue par la box,
+  taux d'erreurs inchange).
+- Le v5 ne recoit **aucun octet** du trafic reel (~50 symboles/s cote box) :
+  seulement 18 trames `ff 00 a7 ff 01 xx` pendant les manipulations. Chargeur
+  change (un redemarrage sur baisse de tension a ete vu), fils inverses :
+  toujours rien. Le meme v5 fonctionnait sur ce bus avec le firmware d'origine.
+- Indice dans l'image d'origine : `setup_uart` journalise
+  `UART %d on TX=%d%s RX=%d%s` avec un suffixe `(inv)`. Hypothese : lignes
+  eBUS inversees par le materiel ; une ligne RX inversee au repos est lue
+  « basse en permanence » par l'UART, qui ne recoit rien.
+- Correctif `patches/0003-rx-invert.patch` (`BusConfig::rx_invert` : reception
+  UART inversee, interruption de debut de bit sur front montant). Polarite
+  detectee au demarrage : IO7 mesure 400 ms avant le bus, inversee si basse
+  plus de la moitie du temps (Kconfig : auto / normale / inversee).
+  Diagnostic dans `/api/v1/status` : `ebus.rx` (polarite, mesure au demarrage,
+  part du temps bas sur 10 s, niveau).
+- **Consequence pour l'emission (E3/E5)** : si TX est aussi inverse par le
+  materiel, une UART TX non inversee tiendrait le bus a l'etat bas en continu.
+  La polarite TX se mesure sur banc avant toute emission.
+- Mise a jour par le reseau : `POST /api/v1/ota` (jeton NVS pose par la console
+  USB, `tools/flash_v5.sh token`), images signees RSA-3072 (cle dans `keys/`,
+  hors depot ; verification a la fin du transfert, sans eFuse), une LISTEN_ONLY
+  n'accepte qu'une LISTEN_ONLY (version en `-lo`), nouvelle image validee
+  quand bus et Wi-Fi tournent depuis 60 s, retour arriere a 3 min sinon.
+  `POST /api/v1/reboot` (jeton). Outil : `tools/ota_v5.sh`.
+- `tools/apply_patches.sh` applique toute la pile de correctifs depuis la
+  version figee (0001 et 0003 touchent le meme fichier).

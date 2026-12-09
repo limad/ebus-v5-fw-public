@@ -14,6 +14,23 @@ config EBUS_V5_RX_GPIO
     int "Broche eBUS RX"
     default 7
 
+choice EBUS_V5_RX_POLARITY
+    prompt "Polarite de la ligne eBUS RX"
+    default EBUS_V5_RX_AUTO
+    help
+        Le firmware d'origine du v5 inverse ses lignes UART (« (inv) »).
+        En automatique, la broche est mesuree 400 ms avant de demarrer le
+        bus : une ligne eBUS est surtout au repos (niveau haut), donc une
+        broche surtout basse signale une ligne inversee.
+
+    config EBUS_V5_RX_AUTO
+        bool "detectee au demarrage"
+    config EBUS_V5_RX_NORMAL
+        bool "normale"
+    config EBUS_V5_RX_INVERTED
+        bool "inversee"
+endchoice
+
 config EBUS_V5_TX_GPIO
     int "Broche eBUS TX (inutilisee en LISTEN_ONLY)"
     default 10

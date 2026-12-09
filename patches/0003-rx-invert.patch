@@ -1,0 +1,79 @@
+# ebus-v5-fw : option BusConfig::rx_invert (ligne RX inversee par le materiel).
+# Le firmware d'origine du v5 journalise ses broches UART avec un suffixe
+# « (inv) » ; notre firmware non inverse ne recevait aucun octet sur le bus.
+# Inverse la reception UART et l'interruption de debut de bit. TX intact.
+--- a/include/ebus/config.hpp
++++ b/include/ebus/config.hpp
+@@ -106,6 +106,10 @@
+   uint8_t uart_port;
+   uint8_t rx_pin;
+   uint8_t tx_pin;
++  // ebus-v5-fw 0003 : ligne RX inversee par le materiel (repos = niveau bas
++  // sur la broche). Inverse la reception UART et prend le front montant de
++  // la broche comme debut de bit de start. TX n'est pas touche.
++  bool rx_invert = false;
+   uint8_t timer_group;
+   uint8_t timer_idx;
+ #elif defined(POSIX) && !EBUS_SIMULATION
+--- a/src/ebus/app/config.cpp
++++ b/src/ebus/app/config.cpp
+@@ -296,6 +296,7 @@
+   writer.writeField("uart_port", uart_port);
+   writer.writeField("rx_pin", rx_pin);
+   writer.writeField("tx_pin", tx_pin);
++  writer.writeField("rx_invert", rx_invert);
+   writer.writeField("timer_group", timer_group);
+   writer.writeField("timer_idx", timer_idx);
+ #elif defined(POSIX) && !EBUS_SIMULATION
+--- a/src/ebus/app/config_validator.cpp
++++ b/src/ebus/app/config_validator.cpp
+@@ -175,7 +175,8 @@
+ #if defined(ESP_PLATFORM) && !EBUS_SIMULATION
+   return old_cfg.bus.uart_port != new_cfg.bus.uart_port ||
+          old_cfg.bus.rx_pin != new_cfg.bus.rx_pin ||
+-         old_cfg.bus.tx_pin != new_cfg.bus.tx_pin;
++         old_cfg.bus.tx_pin != new_cfg.bus.tx_pin ||
++         old_cfg.bus.rx_invert != new_cfg.bus.rx_invert;
+ #elif defined(POSIX) && !EBUS_SIMULATION
+   return old_cfg.bus.device != new_cfg.bus.device;
+ #else
+--- a/src/ebus/platform/esp/bus_esp.hpp
++++ b/src/ebus/platform/esp/bus_esp.hpp
+@@ -96,6 +96,7 @@
+ 
+   uart_port_t uart_port_num_;
+   uint8_t rx_pin_;
++  bool rx_invert_ = false;
+   uint8_t tx_pin_;
+ 
+   gptimer_handle_t gp_timer_ = nullptr;
+--- a/src/ebus/platform/esp/bus_esp.cpp
++++ b/src/ebus/platform/esp/bus_esp.cpp
+@@ -68,6 +68,7 @@
+       bus_monitor_(bus_monitor),
+       uart_port_num_(static_cast<uart_port_t>(config.uart_port)),
+       rx_pin_(config.rx_pin),
++      rx_invert_(config.rx_invert),
+       tx_pin_(config.tx_pin) {
+ #if EBUS_ESP_RX_ONLY
+   runtime_.bus.syn_gen = false;
+@@ -364,6 +365,8 @@
+   ESP_ERROR_CHECK(uart_set_pin(uart_port_num_, tx_pin_, rx_pin_,
+                                UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+ #endif
++  ESP_ERROR_CHECK(uart_set_line_inverse(
++      uart_port_num_, rx_invert_ ? UART_SIGNAL_RXD_INV : UART_SIGNAL_INV_DISABLE));
+   ESP_ERROR_CHECK(uart_set_rx_full_threshold(uart_port_num_, 1));
+   ESP_ERROR_CHECK(uart_set_rx_timeout(uart_port_num_, 1));
+ }
+@@ -374,7 +377,9 @@
+   gpio_conf.mode = GPIO_MODE_INPUT;
+   gpio_conf.pull_up_en = GPIO_PULLUP_ENABLE;
+   gpio_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
+-  gpio_conf.intr_type = GPIO_INTR_NEGEDGE;
++  // Debut du bit de start : front descendant de la ligne, donc montant sur
++  // la broche si le materiel inverse RX.
++  gpio_conf.intr_type = rx_invert_ ? GPIO_INTR_POSEDGE : GPIO_INTR_NEGEDGE;
+ 
+   esp_err_t err = gpio_config(&gpio_conf);
+   ESP_ERROR_CHECK(err);

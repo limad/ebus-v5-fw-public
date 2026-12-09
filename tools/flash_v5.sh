@@ -6,7 +6,10 @@
 #                                       0x2b4000 sur ce v5 (USB-JTAG)
 #   tools/flash_v5.sh info              puce, MAC, taille de flash
 #   tools/flash_v5.sh listen_only       flashe la variante LISTEN_ONLY
-#   tools/flash_v5.sh update            reflashe l'application seule (garde le Wi-Fi)
+#   tools/flash_v5.sh update            reflashe chargeur, partitions, otadata et
+#                                       image signee (garde la NVS : Wi-Fi, jeton)
+#   tools/flash_v5.sh token             pose le jeton OTA (keys/ota_token, cree
+#                                       au besoin) par la console USB
 #   tools/flash_v5.sh monitor           console USB (Ctrl+] pour sortir)
 #   tools/flash_v5.sh restore FICHIER   reecrit une sauvegarde (retour arriere)
 # Le port est celui du v5 lui-meme : lien /dev/serial/by-id de l'USB-JTAG
@@ -61,15 +64,38 @@ case "$cmd" in
     # (la sauvegarde verifiee permet le retour arriere : « restore »).
     run "$dev" idf.py -B build-listen_only -p "$dev" erase-flash flash ;;
   update)
-    # Application seule, sans effacement : la NVS (Wi-Fi) est gardee.
-    # esptool direct et non `idf.py app-flash` : celui-ci passe --diff-with,
-    # qui relit la flash par le stub, et le stub echoue sur ce v5.
-    dev="$(port)"
-    grep -q "^CONFIG_EBUS_V5_LISTEN_ONLY=y" "$ROOT/build-listen_only/sdkconfig" || {
-      echo "build-listen_only n'est pas LISTEN_ONLY : refuse" >&2; exit 3; }
+    # Sans effacement : la NVS (Wi-Fi, jeton OTA) est gardee. Chargeur et
+    # otadata reecrits : apres une mise a jour reseau, le demarrage peut
+    # pointer ota_1 ; on revient a ota_0 avec l'image signee (l'application
+    # en marche verifie les suivantes avec sa propre cle : elle doit l'etre).
+    # esptool direct par la ROM : le stub echoue sur ce v5.
+    dev="$(port)"; b=build-listen_only
+    grep -q "^CONFIG_EBUS_V5_LISTEN_ONLY=y" "$ROOT/$b/sdkconfig" || {
+      echo "$b n'est pas LISTEN_ONLY : refuse" >&2; exit 3; }
+    [ -f "$ROOT/$b/ebus-v5-fw-signed.bin" ] || {
+      echo "image signee absente : tools/build_fw.sh listen_only (cle keys/)" >&2; exit 3; }
     run "$dev" esptool --chip esp32c3 --port "$dev" --no-stub write-flash \
       --flash-mode dio --flash-freq 80m --flash-size 4MB \
-      0x10000 build-listen_only/ebus-v5-fw.bin ;;
+      0x0 $b/bootloader/bootloader.bin \
+      0x8000 $b/partition_table/partition-table.bin \
+      0xe000 $b/ota_data_initial.bin \
+      0x10000 $b/ebus-v5-fw-signed.bin ;;
+  token)
+    # Jeton aleatoire garde dans keys/ (hors depot), envoye a la console USB.
+    dev="$(port)"; mkdir -p "$ROOT/keys"; chmod 700 "$ROOT/keys"
+    tok="$ROOT/keys/ota_token"
+    [ -s "$tok" ] || { (umask 077; head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$tok"); }
+    run "$dev" python3 -c '
+import serial, sys, time
+t = open("/project/keys/ota_token").read().strip()
+s = serial.Serial(sys.argv[1], 115200, timeout=0.5)
+s.write(b"\r\n"); time.sleep(0.5); s.read(4096)
+s.write(("ota token " + t + "\r\n").encode()); time.sleep(1.0)
+out = s.read(4096).decode(errors="replace")
+s.write(b"ota\r\n"); time.sleep(1.0)
+out += s.read(4096).decode(errors="replace")
+print(out.replace(t, "<jeton>"))
+' "$dev" ;;
   restore)
     dev="$(port)"; img="$(readlink -f "${2:?image de sauvegarde}")"
     (cd "$(dirname "$img")" && sha256sum -c "$(basename "$img").sha256")
@@ -77,5 +103,5 @@ case "$cmd" in
   monitor)
     dev="$(port)"; run "$dev" idf.py -B build-listen_only -p "$dev" monitor ;;
   *)
-    echo "usage : $0 info|backup|listen_only|update|monitor|restore FICHIER" >&2; exit 1 ;;
+    echo "usage : $0 info|backup|listen_only|update|token|monitor|restore FICHIER" >&2; exit 1 ;;
 esac

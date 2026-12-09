@@ -31,6 +31,11 @@ struct Shared {
   rescue::State rescue_state = rescue::State::listen;
   rescue::Reason rescue_reason = rescue::Reason::boot;
   bool bus_started = false;
+  // Diagnostic de la broche RX
+  bool rx_inverted = false;
+  uint32_t rx_boot_low_permille = 0;  // mesure avant le demarrage du bus
+  uint8_t rx_low_pct = 0;             // fenetre glissante de 10 s
+  uint8_t rx_level = 1;
 };
 
 Shared& shared();
@@ -53,5 +58,11 @@ void netStart();
 void consoleStart();
 void httpStart();
 bool wifiConnected();
+
+// ota.cpp
+void otaInit();
+void otaBootTick(uint64_t now_ms, bool bus_ok);
+bool otaPending();
+int cmdOta(int argc, char** argv);
 
 }  // namespace app

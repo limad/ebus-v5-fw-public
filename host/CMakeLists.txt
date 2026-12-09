@@ -86,6 +86,12 @@ add_executable(test_observe "${ROOT}/test/test_observe.cpp")
 target_link_libraries(test_observe PRIVATE observe Catch2::Catch2WithMain)
 target_compile_options(test_observe PRIVATE -Wall -Wextra -Werror)
 catch_discover_tests(test_observe)
+
+add_subdirectory("${ROOT}/components/ota_policy" ota_policy)
+add_executable(test_ota_policy "${ROOT}/test/test_ota_policy.cpp")
+target_link_libraries(test_ota_policy PRIVATE ota_policy Catch2::Catch2WithMain)
+target_compile_options(test_ota_policy PRIVATE -Wall -Wextra -Werror)
+catch_discover_tests(test_ota_policy)
 if(Python3_FOUND)
   add_test(NAME compare_e1
            COMMAND "${Python3_EXECUTABLE}" -I "${ROOT}/tools/test_compare_e1.py")

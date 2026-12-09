@@ -52,3 +52,13 @@ class SeenTable {
 };
 
 }  // namespace observe
+
+namespace observe {
+
+// Ligne RX inversee ? D'apres la part du temps (pour mille) ou la broche est
+// basse, mesuree au repos du bus : une ligne eBUS est surtout au niveau haut
+// (repos, bits a 1, bits de stop), meme chargee. Broche non branchee :
+// tirage vers le haut, donc « normale ».
+inline bool rxLooksInverted(uint32_t low_permille) { return low_permille > 500; }
+
+}  // namespace observe
