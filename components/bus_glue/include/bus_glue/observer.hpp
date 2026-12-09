@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pont entre les rappels de yuhu-/ebus et le niveau 0.
 //
-// fromProtocolInfo() et isSyn() tournent dans les taches de la bibliotheque
-// (pile de 3 Ko pour la tache bus) : copie d'octets seulement, ni allocation,
+// fromProtocolInfo() et isSyn() tournent dans la tache ebus_reactor de la
+// bibliotheque (pile 4 Ko, priorite 5) : copie d'octets seulement, ni allocation,
 // ni journal, ni printf. apply() tourne dans notre tache, qui vide la file.
 #pragma once
 

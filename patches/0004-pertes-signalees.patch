@@ -1,0 +1,119 @@
+# ebus-v5-fw : pertes signalees (revue Codex).
+# - NAK au 1er essai puis abandon du maitre (SYN sans reprise) : le 1er essai
+#   est signale en error_passive_master_ack au lieu de disparaitre.
+# - evictions des files signal/protocole comptees des l'eviction (avant :
+#   seulement si l'insertion apres eviction echouait) ; signaux de la file
+#   bus passes par pushSignal (compte).
+--- a/src/ebus/core/handler.hpp
++++ b/src/ebus/core/handler.hpp
+@@ -84,6 +84,8 @@
+   Telegram passive_telegram_;
+ 
+   Sequence passive_master_;
++  // ebus-v5-fw 0004 : 1er essai refuse (NAK), garde jusqu'a la reprise.
++  Sequence passive_master_first_;
+   size_t passive_master_dbx_ = 0;
+   bool passive_master_repeated_ = false;
+ 
+--- a/src/ebus/core/handler.cpp
++++ b/src/ebus/core/handler.cpp
+@@ -386,6 +386,16 @@
+       }
+     }
+   } else {  // Received SYN
++    // ebus-v5-fw 0004 : 1er essai refuse puis reprise absente ou tronquee.
++    if (passive_master_repeated_ && !passive_master_first_.empty()) {
++      if (bus_monitor_)
++        bus_monitor_->updateHandler([](auto& m) { m.error_passive++; });
++      callOnError(LogLevel::error, ProtocolError::error_passive_master_ack,
++                  SequenceState::err_ack_negative,
++                  {passive_master_first_.data(), passive_master_first_.size()},
++                  {nullptr, 0});
++      passive_master_first_.clear();
++    }
+     checkPassiveBuffers();
+     checkActiveBuffers();
+ 
+@@ -411,6 +421,9 @@
+     }
+   } else if (byte != Symbols::syn && !passive_master_repeated_) {
+     passive_master_repeated_ = true;
++    // ebus-v5-fw 0004 : garde le 1er essai ; si le maitre abandonne (SYN
++    // sans reprise), il est signale en erreur au lieu de disparaitre.
++    passive_master_first_ = passive_master_;
+     passive_telegram_.clear();
+     passive_master_.clear();
+     passive_master_dbx_ = 0;
+@@ -1038,6 +1051,7 @@
+   passive_master_.clear();
+   passive_master_dbx_ = 0;
+   passive_master_repeated_ = false;
++  passive_master_first_.clear();
+ 
+   passive_slave_.clear();
+   passive_slave_dbx_ = 0;
+--- a/src/ebus/app/reactor.cpp
++++ b/src/ebus/app/reactor.cpp
+@@ -86,15 +86,15 @@
+ 
+ bool Reactor::pushSignal(ReactorSignal&& signal) {
+   if (!signal_queue_.tryPush(std::move(signal))) {
++    // ebus-v5-fw 0004 : une eviction est une perte, comptee comme telle.
++    if (bus_monitor_)
++      bus_monitor_->updateReactor([](auto& m) { m.signal_queue_dropped++; });
+     if (signal_queue_.discard() > 0) {
+       if (signal_queue_.tryPush(std::move(signal))) {
+         ebus::updateMaxAtomic(max_signal_queue_, signal_queue_.size());
+         return true;
+       }
+     }
+-    if (bus_monitor_) {
+-      bus_monitor_->updateReactor([](auto& m) { m.signal_queue_dropped++; });
+-    }
+     return false;
+   }
+   ebus::updateMaxAtomic(max_signal_queue_, signal_queue_.size());
+@@ -103,6 +103,10 @@
+ 
+ bool Reactor::pushProtocolEvent(ProtocolEvent&& event) {
+   if (!protocol_queue_.tryPush(std::move(event))) {
++    // ebus-v5-fw 0004 : l'evenement evince est perdu pour l'application :
++    // compte des l'eviction (l'application en deduit une perte).
++    if (bus_monitor_)
++      bus_monitor_->updateReactor([](auto& m) { m.protocol_queue_dropped++; });
+     // DRAIN: Make room for protocol events
+     if (protocol_queue_.discard() > 0) {
+       if (protocol_queue_.tryPush(std::move(event))) {
+@@ -111,13 +115,10 @@
+         // Signal reactor that callback is ready for dispatch
+         ReactorSignal cb_sig;
+         cb_sig.type = ReactorSignal::Type::callback_ready;
+-        signal_queue_.tryPush(std::move(cb_sig));
++        pushSignal(std::move(cb_sig));
+         return true;
+       }
+     }
+-    if (bus_monitor_) {
+-      bus_monitor_->updateReactor([](auto& m) { m.protocol_queue_dropped++; });
+-    }
+     return false;
+   }
+   ebus::updateMaxAtomic(max_protocol_queue_, protocol_queue_.size());
+@@ -125,7 +126,7 @@
+   // Signal reactor that callback is ready for dispatch
+   ReactorSignal cb_sig;
+   cb_sig.type = ReactorSignal::Type::callback_ready;
+-  signal_queue_.tryPush(std::move(cb_sig));
++  pushSignal(std::move(cb_sig));
+   return true;
+ }
+ 
+@@ -145,7 +146,7 @@
+   ReactorSignal sig;
+   sig.type = ReactorSignal::Type::bus_byte;
+   sig.byte_batch_count = 1;
+-  signal_queue_.tryPush(std::move(sig));
++  pushSignal(std::move(sig));
+ }
+ 
+ platform::ServiceThread::Status Reactor::getThreadStatus() const {

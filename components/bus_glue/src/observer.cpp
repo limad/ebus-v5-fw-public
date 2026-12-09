@@ -12,22 +12,16 @@ void copyMaster(ebus::ByteView v, Event& ev) {
   ev.len = static_cast<uint8_t>(n);
 }
 
-// Telegramme brut des rappels d'erreur (octets echappes, CRC en fin) :
-// desechappe puis verifie le CRC. Faux si inexploitable.
+// Partie maitre des rappels d'erreur : vue LOGIQUE (Telegram::createMaster
+// la desechappe sur place avant l'erreur, telegram.hpp:114), CRC en fin.
+// Ne pas desechapper une seconde fois : un 0xA9 logique serait perdu
+// (revue Codex, test « A9/AA dans les donnees »). CRC verifie. Faux si
+// inexploitable.
 bool rawMaster(ebus::ByteView v, Event& ev) {
   uint8_t buf[kMaxMaster];
-  size_t n = 0;
-  for (size_t i = 0; i < v.size(); ++i) {
-    uint8_t b = v[i];
-    if (b == 0xa9) {
-      if (i + 1 >= v.size()) return false;
-      const uint8_t e = v[++i];
-      if (e > 0x01) return false;
-      b = e == 0x00 ? 0xa9 : 0xaa;
-    }
-    if (n >= kMaxMaster) return false;
-    buf[n++] = b;
-  }
+  if (v.size() > kMaxMaster) return false;
+  const size_t n = v.size();
+  for (size_t i = 0; i < n; ++i) buf[i] = v[i];
   rescue::Observation obs;
   const rescue::WireStatus st = rescue::parseWire(buf, n, obs);
   if (st != rescue::WireStatus::ack_missing) return false;  // QQ..NN DB CRC

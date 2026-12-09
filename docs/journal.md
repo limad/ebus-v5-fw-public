@@ -143,3 +143,13 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
   `POST /api/v1/reboot` (jeton). Outil : `tools/ota_v5.sh`.
 - `tools/apply_patches.sh` applique toute la pile de correctifs depuis la
   version figee (0001 et 0003 touchent le meme fichier).
+
+## E1, partie 5 : revue Codex — 2026-12-10
+
+- Suivi : `docs/revues/2026-12-09_codex_suivi.md`. Deux pertes de B510 en
+  echec reproduites et corrigees (0xA9 logique dans les donnees ; NAK puis
+  abandon, `patches/0004`), evictions des files enfin comptees, SYN horodate a
+  la reception, taches de la bibliotheque verifiees (validation OTA).
+- La revue Gemini se trompait sur le contrat de la vue maitre des erreurs
+  (echappee selon elle, logique en realite) : verifier les revues par des tests.
+- 79/79 tests hote ; les deux variantes compilent et sont signees.

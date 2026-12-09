@@ -128,7 +128,8 @@ esp_err_t getStatus(httpd_req_t* req) {
   uint64_t syn;
   rescue::State st;
   rescue::Reason why;
-  bool rx_inv;
+  bool rx_inv, threads_ok;
+  int32_t bus_free, reactor_free;
   uint32_t rx_boot;
   uint8_t rx_pct, rx_lvl;
   {
@@ -140,12 +141,18 @@ esp_err_t getStatus(httpd_req_t* req) {
     st = shared().rescue_state;
     why = shared().rescue_reason;
     rx_inv = shared().rx_inverted;
+    threads_ok = shared().lib_threads_ok;
+    bus_free = shared().bus_stack_free;
+    reactor_free = shared().reactor_stack_free;
     rx_boot = shared().rx_boot_low_permille;
     rx_pct = shared().rx_low_pct;
     rx_lvl = shared().rx_level;
   }
   j.key("ebus").open('{').key("started").boolean(started);
   j.key("listen_only").boolean(kListenOnly);
+  j.key("threads_ok").boolean(threads_ok);
+  j.key("stack_free").open('{').key("bus").num(static_cast<int>(bus_free));
+  j.key("reactor").num(static_cast<int>(reactor_free)).close('}');
   j.key("signal").boolean(synRecent(now));
   j.key("last_syn_age_ms");
   if (syn) j.num(now > syn ? now - syn : 0); else j.null();

@@ -31,6 +31,9 @@ struct Shared {
   rescue::State rescue_state = rescue::State::listen;
   rescue::Reason rescue_reason = rescue::Reason::boot;
   bool bus_started = false;
+  bool lib_threads_ok = false;     // ebus_bus et ebus_reactor en marche
+  int32_t bus_stack_free = -1;     // octets libres au plus bas (pile)
+  int32_t reactor_stack_free = -1;
   // Diagnostic de la broche RX
   bool rx_inverted = false;
   uint32_t rx_boot_low_permille = 0;  // mesure avant le demarrage du bus

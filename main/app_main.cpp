@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cinttypes>
 #include <cstdint>
+#include <string_view>
 
 #include "esp_log.h"
 #include "esp_ota_ops.h"
@@ -74,7 +75,13 @@ void onProtocol(const ebus::ProtocolInfo& info) {
 }
 
 void onTrace(const ebus::BusEventInfo& info) {
-  if (glue::isSyn(info.byte)) s_last_syn_ms.store(nowMs());
+  // Horodatage de reception (horloge de la bibliotheque = esp_timer, meme
+  // domaine que nowMs()), pas celui du traitement : un SYN reste en file
+  // sous charge ne doit pas paraitre recent (revue Codex).
+  if (glue::isSyn(info.byte)) {
+    const auto us = info.timestamp.time_since_epoch().count();
+    s_last_syn_ms.store(us > 0 ? static_cast<uint64_t>(us) / 1000 : nowMs());
+  }
 }
 
 // Part du temps (pour mille) ou la broche RX est basse, mesuree pendant
@@ -263,6 +270,25 @@ extern "C" void app_main() {
                   m.reactor.bus_queue_dropped +
                   m.reactor.signal_queue_dropped;
       });
+      // Taches de la bibliotheque reellement creees et en marche : sa
+      // creation de tache n'est pas verifiee (ServiceThread::start), une
+      // tache absente a sa pile « libre » egale a sa taille.
+      bool bus_alive = false, reactor_alive = false;
+      int32_t bus_free = -1, reactor_free = -1;
+      s_controller->fetchStatus([&](const ebus::SystemResources& r) {
+        for (const auto& t : r.threads) {
+          const bool alive = t.stack_free >= 0 && t.stack_free < t.stack_size;
+          const std::string_view n = t.name;
+          if (n == "ebus_bus") { bus_alive = alive; bus_free = t.stack_free; }
+          if (n == "ebus_reactor") { reactor_alive = alive; reactor_free = t.stack_free; }
+        }
+      });
+      {
+        app::Lock l;
+        s_shared.lib_threads_ok = bus_alive && reactor_alive;
+        s_shared.bus_stack_free = bus_free;
+        s_shared.reactor_stack_free = reactor_free;
+      }
       if (dropped != lib_dropped_seen) {
         lib_dropped_seen = dropped;
         s_lost.store(true);
@@ -285,7 +311,7 @@ extern "C" void app_main() {
       bool started;
       {
         app::Lock l;
-        started = s_shared.bus_started;
+        started = s_shared.bus_started && s_shared.lib_threads_ok;
       }
       app::otaBootTick(now, started || !kListenOnly);
     }

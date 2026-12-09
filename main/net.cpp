@@ -207,7 +207,8 @@ void netStart() {
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
   ESP_ERROR_CHECK(esp_wifi_start());
   // Pas d'economie d'energie : latence des interruptions UART stable.
-  esp_wifi_set_ps(WIFI_PS_NONE);
+  if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK)
+    ESP_LOGW(TAG, "economie d'energie Wi-Fi non coupee : latence possible");
 }
 
 void consoleStart() {

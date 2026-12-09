@@ -312,3 +312,35 @@ TEST_CASE("bus virtuel : esclave muet puis B510 du MiGo", "[hostile][gemini]") {
   CHECK(d.seen == rescue::Seen::foreign_ok);
   CHECK(d.source == 0x10);
 }
+
+// Revue Codex : la vue maitre des erreurs est logique (createMaster la
+// desechappe sur place). Un 0xA9 ou 0xAA logique ne doit pas faire manquer
+// la tentative en echec.
+TEST_CASE("bus virtuel : B510 sans acquittement avec A9/AA dans les donnees",
+          "[hostile][codex]") {
+  for (const char* payload : {"08b51009000000a9ffff01ff00", "08b51009000000aaffff01ff00"}) {
+    Bench bench;
+    Zero rng;
+    rescue::Rescue r(params(), rng, nowMs());
+    bench.vb().injectMasterMessage(0x10, payload);
+    const auto d = bench.waitDetection(r, 2000);
+    CHECK(d.seen == rescue::Seen::foreign_failed);
+    CHECK(d.source == 0x10);
+  }
+}
+
+// Revue Codex : NAK au premier essai, puis le maitre abandonne (SYN sans
+// reprise). La tentative doit etre signalee en echec.
+TEST_CASE("bus virtuel : NAK puis abandon = tentative en echec", "[hostile][codex]") {
+  Bench bench;
+  Zero rng;
+  rescue::Rescue r(params(), rng, nowMs());
+  REQUIRE(waitFor([&] { return bench.syns.load() > 2; }, 1000));
+  auto raw = masterFrame(0x10, kMigoMaster);
+  raw.push_back(0xff);  // NAK de la chaudiere
+  raw.push_back(0xaa);  // SYN : pas de reprise
+  bench.injectRaw(raw);
+  const auto d = bench.waitDetection(r, 2000);
+  CHECK(d.seen == rescue::Seen::foreign_failed);
+  CHECK(d.source == 0x10);
+}

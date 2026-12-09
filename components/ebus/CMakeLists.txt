@@ -33,13 +33,15 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC
   EBUS_PROTOCOL_QUEUE_SIZE=16 EBUS_SIGNAL_QUEUE_SIZE=48
   EBUS_CLIENT_BUS_QUEUE_SIZE=32)
 
-# Correctif 0002 (esclave muet) : obligatoire dans toutes les variantes,
-# sinon un B510 du MiGo peut etre manque.
+# Correctifs 0002 (esclave muet) et 0004 (pertes signalees) : obligatoires
+# dans toutes les variantes, sinon un B510 du MiGo peut etre manque sans
+# que le secours le sache.
 file(STRINGS "${EBUS_LIB}/src/ebus/core/handler.cpp" PASSIVE_SYN_MARK
-     REGEX "ebus-v5-fw 0002")
-if(NOT PASSIVE_SYN_MARK)
+     REGEX "ebus-v5-fw 000[24]")
+list(LENGTH PASSIVE_SYN_MARK PASSIVE_SYN_COUNT)
+if(PASSIVE_SYN_COUNT LESS 3)
   message(FATAL_ERROR
-    "patches/0002-passive-slave-syn.patch n'est pas applique a yuhu-/ebus. "
+    "patches/0002 et 0004 ne sont pas appliques a yuhu-/ebus. "
     "Lancer tools/apply_patches.sh avant de compiler.")
 endif()
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-parameter)
