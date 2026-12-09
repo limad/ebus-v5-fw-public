@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E0 : socle. LISTEN_ONLY ecoute le bus et fait tourner l'automate de secours
+// en simulation (journal seulement). La variante normale compile le chemin
+// d'emission mais ne demarre pas le bus : rien ne peut emettre en E0.
+#include <atomic>
+#include <cinttypes>
+#include <cstdint>
+
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_random.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "hal/uart_types.h"
+#include "sdkconfig.h"
+
+#include "bus_glue/observer.hpp"
+#include "rescue/automaton.hpp"
+
+#include <ebus/controller.hpp>
+#if CONFIG_EBUS_V5_LISTEN_ONLY
+// Dernier include : a partir d'ici, enqueue(), addPollItem()... ne
+// compilent plus.
+#include "bus_glue/listen_only_guard.hpp"
+#endif
+
+namespace {
+
+constexpr const char* TAG = "ebus-v5";
+constexpr uint8_t kOwn = 0x37;  // notre adresse maitre (03, 10, 31 prises)
+constexpr UBaseType_t kQueueLen = 32;
+
+StaticQueue_t s_queue_buf;
+uint8_t s_queue_storage[kQueueLen * sizeof(glue::Event)];
+QueueHandle_t s_events = nullptr;
+std::atomic<uint64_t> s_last_syn_ms{0};
+std::atomic<uint32_t> s_dropped{0};
+
+uint64_t nowMs() { return static_cast<uint64_t>(esp_timer_get_time() / 1000); }
+
+struct EspRandom : rescue::Random {
+  uint32_t next() override { return esp_random(); }
+};
+
+#if CONFIG_EBUS_V5_LISTEN_ONLY
+// Tache bus de la bibliotheque, pile de 3 Ko : copie dans la file, rien
+// d'autre (ni journal, ni allocation, ni attente).
+void onProtocol(const ebus::ProtocolInfo& info) {
+  const glue::Event ev = glue::fromProtocolInfo(info);
+  if (ev.kind == glue::Event::Kind::ignore) return;
+  if (xQueueSend(s_events, &ev, 0) != pdTRUE) s_dropped.fetch_add(1);
+}
+
+void onTrace(const ebus::BusEventInfo& info) {
+  if (glue::isSyn(info.byte)) s_last_syn_ms.store(nowMs());
+}
+
+bool startListening(ebus::Controller& controller) {
+  ebus::EbusConfig cfg;
+  cfg.runtime.address = 0xff;  // aucune adresse utile : on n'emet pas
+  cfg.runtime.system_inquiry = false;
+  cfg.runtime.system_response = false;
+  cfg.runtime.device.scan_on_startup = false;
+  cfg.runtime.network.enable_server = false;
+  cfg.bus.uart_port = UART_NUM_1;  // UART0 = IO20/21, les LED du v5
+  cfg.bus.rx_pin = CONFIG_EBUS_V5_RX_GPIO;
+  cfg.bus.tx_pin = CONFIG_EBUS_V5_TX_GPIO;  // jamais route (correctif RX seul)
+  cfg.bus.timer_group = 1;
+  cfg.bus.timer_idx = 0;
+  if (!controller.configure(cfg)) return false;
+  // Le Delegate de la bibliotheque prend un objet appelable, pas un
+  // pointeur de fonction : lambdas sans capture.
+  controller.setProtocolCallback(
+      [](const ebus::ProtocolInfo& info) { onProtocol(info); });
+  controller.setTraceCallback(
+      [](const ebus::BusEventInfo& info) { onTrace(info); });
+  return controller.start();
+}
+#endif
+
+void logDetection(const rescue::Detection& d) {
+  switch (d.seen) {
+    case rescue::Seen::foreign_ok:
+      ESP_LOGI(TAG, "B510 acquitte de %02x : maitre actif", d.source);
+      break;
+    case rescue::Seen::foreign_failed:
+      ESP_LOGW(TAG, "B510 de %02x non acquitte", d.source);
+      break;
+    default:
+      break;
+  }
+}
+
+}  // namespace
+
+extern "C" void app_main() {
+#if CONFIG_EBUS_V5_LISTEN_ONLY
+  ESP_LOGI(TAG, "ebus-v5-fw E0, variante LISTEN_ONLY (RX IO%d, TX non configure)",
+           CONFIG_EBUS_V5_RX_GPIO);
+#else
+  ESP_LOGW(TAG, "ebus-v5-fw E0, variante normale : bus NON demarre en E0");
+#endif
+
+  s_events = xQueueCreateStatic(kQueueLen, sizeof(glue::Event),
+                                s_queue_storage, &s_queue_buf);
+
+  static EspRandom rng;
+  rescue::Params params;
+  params.own = kOwn;
+  params.armed = false;           // armement (API + bouton) : etapes suivantes
+  params.setpoint_valid = false;  // consigne vide : aucune emission
+  params.simulation = true;
+  static rescue::Rescue rescue(params, rng, nowMs());
+
+#if CONFIG_EBUS_V5_LISTEN_ONLY
+  static ebus::Controller controller;
+  if (!startListening(controller)) {
+    ESP_LOGE(TAG, "demarrage de l'ecoute impossible");
+  }
+#endif
+
+  // Demarrage arrive jusqu'ici : l'image est gardee (retour arriere sinon).
+  esp_ota_mark_app_valid_cancel_rollback();
+  ESP_ERROR_CHECK(esp_task_wdt_add(nullptr));
+
+  rescue::State last_state = rescue.state();
+  uint64_t last_stats = nowMs();
+  uint32_t telegrams = 0, errors = 0;
+
+  for (;;) {
+    const uint64_t now = nowMs();
+    glue::Event ev;
+    while (xQueueReceive(s_events, &ev, 0) == pdTRUE) {
+      if (ev.kind == glue::Event::Kind::telegram) ++telegrams;
+      if (ev.counts_as_error) ++errors;
+      logDetection(glue::apply(ev, rescue, kOwn, now));
+    }
+    const uint64_t syn = s_last_syn_ms.load();
+    if (syn != 0) rescue.onSyn(syn);
+
+    switch (rescue.tick(now)) {
+      case rescue::Action::would_send:
+        ESP_LOGI(TAG, "SIMULATION : enverrait la consigne de secours");
+        break;
+      case rescue::Action::send:
+        // Impossible en E0 (simulation forcee) : par prudence, DEFAUT.
+        ESP_LOGE(TAG, "envoi demande en E0 : passage en DEFAUT");
+        rescue.enterFault(now);
+        break;
+      case rescue::Action::none:
+        break;
+    }
+
+    if (rescue.state() != last_state) {
+      ESP_LOGW(TAG, "secours : %s -> %s (%s)", rescue::toString(last_state),
+               rescue::toString(rescue.state()),
+               rescue::toString(rescue.lastReason()));
+      last_state = rescue.state();
+    }
+    if (now - last_stats >= 60000) {
+      ESP_LOGI(TAG,
+               "telegrammes %" PRIu32 ", erreurs %" PRIu32
+               ", file pleine %" PRIu32 ", dernier SYN il y a %" PRIu64 " ms",
+               telegrams, errors, s_dropped.load(),
+               syn ? now - syn : UINT64_MAX);
+      last_stats = now;
+    }
+
+    esp_task_wdt_reset();
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+}

@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Variante LISTEN_ONLY : reception seule, IO10 jamais configure.
+CONFIG_EBUS_V5_LISTEN_ONLY=y

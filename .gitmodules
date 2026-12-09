@@ -1,0 +1,3 @@
+[submodule "components/ebus/ebus"]
+	path = components/ebus/ebus
+	url = https://github.com/yuhu-/ebus.git
