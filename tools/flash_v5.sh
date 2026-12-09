@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Flashe le v5 par l'USB (USB-Serial-JTAG de l'ESP32-C3), dans espressif/idf.
-#   tools/flash_v5.sh backup            sauvegarde la flash entiere (4 Mo)
+#   tools/flash_v5.sh backup            sauvegarde la flash entiere (4 Mo), lue
+#                                       par la ROM : le stub esptool echoue a
+#                                       0x2b4000 sur ce v5 (USB-JTAG)
 #   tools/flash_v5.sh info              puce, MAC, taille de flash
 #   tools/flash_v5.sh listen_only       flashe la variante LISTEN_ONLY
 #   tools/flash_v5.sh monitor           console USB (Ctrl+] pour sortir)
+#   tools/flash_v5.sh restore FICHIER   reecrit une sauvegarde (retour arriere)
 # Le port est trouve par son identifiant USB Espressif (303a:1001) dans
 # /dev/serial/by-id ; tout autre port est refuse (ttyUSB0 = RFXCOM ici).
 # Le flashage de LISTEN_ONLY exige une sauvegarde prealable (retour arriere).
@@ -31,7 +34,8 @@ port() {
 
 run() {
   local dev="$1"; shift
-  $DOCKER run --rm -it -u "$(id -u):$(id -g)" --group-add "$(stat -c %g "$dev")" \
+  local tty=(-i); [ -t 0 ] && tty=(-it)
+  $DOCKER run --rm "${tty[@]}" -u "$(id -u):$(id -g)" --group-add "$(stat -c %g "$dev")" \
     -e HOME=/tmp --device "$dev" -v "$ROOT:/project" -w /project "$IMAGE" "$@"
 }
 
@@ -42,7 +46,7 @@ case "$cmd" in
   backup)
     dev="$(port)"; mkdir -p "$BACKUP_DIR"
     out="backup/v5-origine-$(date +%Y%m%d-%H%M%S).bin"
-    run "$dev" esptool --port "$dev" --baud 921600 read-flash 0 0x400000 "/project/$out"
+    run "$dev" esptool --port "$dev" --no-stub read-flash 0 0x400000 "/project/$out"
     sha256sum "$ROOT/$out" | tee "$ROOT/$out.sha256" ;;
   listen_only)
     dev="$(port)"
@@ -52,9 +56,15 @@ case "$cmd" in
       echo "compiler d'abord : tools/build_fw.sh listen_only" >&2; exit 3; }
     grep -q "^CONFIG_EBUS_V5_LISTEN_ONLY=y" "$ROOT/build-listen_only/sdkconfig" || {
       echo "build-listen_only n'est pas LISTEN_ONLY : refuse" >&2; exit 3; }
-    run "$dev" idf.py -B build-listen_only -p "$dev" flash ;;
+    # Table de partitions differente de celle d'origine : effacement complet
+    # (la sauvegarde verifiee permet le retour arriere : « restore »).
+    run "$dev" idf.py -B build-listen_only -p "$dev" erase-flash flash ;;
+  restore)
+    dev="$(port)"; img="$(readlink -f "${2:?image de sauvegarde}")"
+    (cd "$(dirname "$img")" && sha256sum -c "$(basename "$img").sha256")
+    run "$dev" esptool --port "$dev" write-flash 0 "/project/${img#"$ROOT"/}" ;;
   monitor)
     dev="$(port)"; run "$dev" idf.py -B build-listen_only -p "$dev" monitor ;;
   *)
-    echo "usage : $0 info|backup|listen_only|monitor" >&2; exit 1 ;;
+    echo "usage : $0 info|backup|listen_only|monitor|restore FICHIER" >&2; exit 1 ;;
 esac

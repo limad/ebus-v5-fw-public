@@ -74,3 +74,19 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
 - Reference box avant le v5 : lignes `[bus]` WARNING/ERROR du journal ebusd par
   heure le 2026-12-09 : 231, 68, 57, 82, 60, 225, 187 (15 h-22 h). Tres variable :
   la comparaison « perturbation » demande une fenetre longue avant et pendant.
+
+## E1, partie 2 : premier flashage du v5 — 2026-12-09
+
+- v5 sur debsff en USB : `ttyACM0` (Espressif USB-JTAG, MAC 64:e8:33:09:69:c8),
+  hors bus. Firmware d'origine : build 20241027, PCB 1.20.1, flash 4 Mo,
+  partitions nvs 0x9000/0x6000, phy_init, ota_0 0x10000, otadata 0x200000, ota_1.
+- Sauvegarde : le stub d'esptool echoue toujours a 0x2b4000 (« Packet content
+  transfer stopped », 3 essais) ; lecture par la ROM (`--no-stub`) correcte.
+  `backup/v5-origine-20261209-222720.bin`, SHA-256 `5ae68b25...c488b1`,
+  `verify-flash` : empreinte identique sur la puce. Hors depot (contient la NVS
+  d'origine, donc les identifiants Wi-Fi), droits 600.
+- Flashage LISTEN_ONLY apres effacement complet (tables de partitions
+  differentes) : ecriture verifiee. Retour arriere : `tools/flash_v5.sh restore`.
+- Demarrage : bootloader IDF 6.1, nos 6 partitions, « variante LISTEN_ONLY (RX IO7,
+  TX non configure) », bus demarre en ecoute seule, tas libre 138 412 octets avec
+  le Wi-Fi demarre, aucune erreur. Hors bus : `signal non`, 0 telegramme.
