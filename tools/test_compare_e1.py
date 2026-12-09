@@ -9,12 +9,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import compare_e1 as c  # noqa: E402
 
 
-def snap(ts, uptime, seen, grab, errors=0, log=()):
+def snap(ts, uptime, seen, grab, errors=0, log=(), log_first="2026-12-10 00:00:00"):
     return {"ts": ts,
             "v5": {"status": {"uptime": uptime, "ebus": {"signal": True}},
                    "seen": {"entries": seen, "overflow": 0},
                    "metrics": {"fw": {"errors": errors, "queue_dropped": 0, "heap_min": 1}}},
-            "box": {"grab": grab, "info": "signal: acquired\n", "bus_log": list(log)}}
+            "box": {"grab": grab, "info": "signal: acquired\n", "bus_log": list(log),
+                    "log_first": log_first}}
 
 
 class Compare(unittest.TestCase):
@@ -52,6 +53,16 @@ class Compare(unittest.TestCase):
         self.assertEqual(rep["groups"][0]["v5"], 2)
         b["v5"]["seen"] = {"error": "timeout"}
         self.assertIn("error", c.compare(a, b))
+
+    def test_box_restart_and_truncated_log(self):
+        a = snap("2026-12-10 10:00:00", 100, [], [{"master": "3108070400", "slave": "", "count": 50}])
+        b = snap("2026-12-10 11:00:00", 3700, [], [{"master": "3108070400", "slave": "", "count": 3}],
+                 log_first="2026-12-10 10:20:00")
+        rep = c.compare(a, b)
+        self.assertTrue(rep["box_restarted"])
+        self.assertEqual(rep["groups"][0]["box"], 3)
+        self.assertTrue(rep["box_log_partial"])
+        self.assertNotIn("box_log_partial", c.compare(a, snap("2026-12-10 11:00:00", 3700, [], [])))
 
     def test_only_passive_ebusctl(self):
         with self.assertRaises(SystemExit):

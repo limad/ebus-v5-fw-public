@@ -25,6 +25,23 @@ idf_component_register(
            esp_hw_support freertos log lwip vfs esp_system)
 
 target_compile_definitions(${COMPONENT_LIB} PUBLIC EBUS_SIMULATION=0)
+# Files internes agrandies (8/16/16 par defaut) : une rafale de telegrammes
+# pendant qu'une tache plus prioritaire (Wi-Fi, lwIP) tient le coeur unique
+# ne doit pas evincer d'evenement. Les pertes restantes sont comptees par la
+# bibliotheque et remontees au secours (app_main).
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+  EBUS_PROTOCOL_QUEUE_SIZE=16 EBUS_SIGNAL_QUEUE_SIZE=48
+  EBUS_CLIENT_BUS_QUEUE_SIZE=32)
+
+# Correctif 0002 (esclave muet) : obligatoire dans toutes les variantes,
+# sinon un B510 du MiGo peut etre manque.
+file(STRINGS "${EBUS_LIB}/src/ebus/core/handler.cpp" PASSIVE_SYN_MARK
+     REGEX "ebus-v5-fw 0002")
+if(NOT PASSIVE_SYN_MARK)
+  message(FATAL_ERROR
+    "patches/0002-passive-slave-syn.patch n'est pas applique a yuhu-/ebus. "
+    "Lancer tools/apply_patches.sh avant de compiler.")
+endif()
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-parameter)
 
 # Variante LISTEN_ONLY : le correctif RX seul doit etre applique, sinon on

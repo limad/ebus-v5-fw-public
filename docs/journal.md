@@ -98,3 +98,16 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
   a moitie effacee, NVS intacte) ; reecriture complete verifiee ensuite.
 - Wi-Fi saisi par la console : connecte (RSSI -48 dBm), garde apres mise a jour.
   `/status`, `/seen`, `/metrics` valides (JSON), hors bus.
+
+## E1, partie 3 : revue Gemini — 2026-12-09
+
+- Revue sur le paquet `pack_review.sh --with-lib` (commit c4ceb4f). Suivi point
+  par point : `docs/revues/2026-12-09_gemini_suivi.md`.
+- Vrai defaut de la bibliotheque trouve et reproduit : un esclave muet apres
+  l'ACK maitre laisse le Handler en `passive_receive_slave`, et le B510 du MiGo
+  qui suit est manque. Corrige par `patches/0002-passive-slave-syn.patch`.
+- Corriges aussi : soustractions non signees (faux `no_syn`), pertes muettes
+  dans les files de la bibliotheque (relevees et remontees au secours),
+  priorite de la boucle, reconnexion Wi-Fi espacee, console NVS sans panique,
+  `compare_e1` (redemarrage d'ebusd, journal tronque).
+- 72/72 tests hote ; v5 mis a jour (LISTEN_ONLY), API valide, hors bus.

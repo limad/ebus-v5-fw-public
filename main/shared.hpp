@@ -26,6 +26,7 @@ struct Shared {
   uint32_t telegrams = 0;  // telegrammes complets observes
   uint32_t errors = 0;     // erreurs de niveau error
   uint32_t perr[kPerrSlots] = {};  // par ebus::ProtocolError
+  uint32_t lib_dropped = 0;  // evenements evinces des files de la bibliotheque
   uint64_t last_syn_ms = 0;
   rescue::State rescue_state = rescue::State::listen;
   rescue::Reason rescue_reason = rescue::Reason::boot;

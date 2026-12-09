@@ -55,18 +55,28 @@ def parse_grab(text):
     return out
 
 
+ANY_LINE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\]")
+
+
 def bus_log_times(path):
-    """Horodatages (texte) des lignes [bus] WARNING/ERROR du journal ebusd."""
-    times = []
+    """(horodatages des lignes [bus] WARNING/ERROR, horodatage de la 1re ligne).
+
+    La 1re ligne sert a savoir si le journal couvre toute la periode : Jeedom
+    tronque ses journaux, et un journal tronque sous-compterait les erreurs."""
+    times, first = [], None
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
+                if first is None:
+                    m = ANY_LINE.match(line)
+                    if m:
+                        first = m.group(1)
                 m = LOG_LINE.match(line)
                 if m:
                     times.append(m.group(1))
     except OSError:
         pass
-    return times
+    return times, first
 
 
 def http_json(base, path, timeout=15):
@@ -83,7 +93,7 @@ def snapshot(v5, log_path):
             snap["v5"][name] = {"error": str(e)}
     snap["box"]["grab"] = parse_grab(ebusctl("grab", "result", "all"))
     snap["box"]["info"] = ebusctl("info")
-    snap["box"]["bus_log"] = bus_log_times(log_path)
+    snap["box"]["bus_log"], snap["box"]["log_first"] = bus_log_times(log_path)
     return snap
 
 
@@ -112,6 +122,9 @@ def compare(a, b):
         seen_a = []
     v5a, v5b = counts_by_group(seen_a), counts_by_group(seen_b)
     boxa, boxb = counts_by_group(a["box"]["grab"]), counts_by_group(b["box"]["grab"])
+    if any(boxb.get(g, 0) < n for g, n in boxa.items()):
+        rep["box_restarted"] = True  # compteurs d'ebusd remis a zero : delta = b seul
+        boxa = {}
     groups = sorted(set(v5b) | set(boxb))
     rows = []
     for g in groups:
@@ -144,12 +157,16 @@ def compare(a, b):
 
     fa = a["v5"].get("metrics", {}).get("fw", {})
     fb = b["v5"].get("metrics", {}).get("fw", {})
+    rep["v5_lib_queue_dropped"] = b["v5"].get("metrics", {}).get("fw", {}).get("lib_queue_dropped", 0)
     rep["v5_errors"] = fb.get("errors", 0) - (0 if rep.get("v5_rebooted") else fa.get("errors", 0))
     rep["v5_queue_dropped"] = fb.get("queue_dropped", 0)
     rep["v5_seen_overflow"] = b["v5"]["seen"].get("overflow", 0)
     rep["v5_signal"] = b["v5"]["status"].get("ebus", {}).get("signal")
     rep["v5_heap_min"] = fb.get("heap_min")
     rep["box_bus_log_lines"] = sum(1 for t in b["box"]["bus_log"] if a["ts"] < t <= b["ts"])
+    first = b["box"].get("log_first")
+    if first is None or first > a["ts"]:
+        rep["box_log_partial"] = True  # journal tronque ou absent : sous-compte
     rep["box_signal"] = "signal: acquired" in b["box"]["info"]
     return rep
 
@@ -172,8 +189,13 @@ def print_report(rep):
     print("  v5 : erreurs %d, file pleine %d, table pleine %d, signal %s, tas min %s" % (
         rep["v5_errors"], rep["v5_queue_dropped"], rep["v5_seen_overflow"],
         rep["v5_signal"], rep["v5_heap_min"]))
-    print("  box : signal %s, lignes [bus] avertissement/erreur %d" % (
-        "acquis" if rep["box_signal"] else "PERDU", rep["box_bus_log_lines"]))
+    print("  box : signal %s, lignes [bus] avertissement/erreur %d%s%s" % (
+        "acquis" if rep["box_signal"] else "PERDU", rep["box_bus_log_lines"],
+        " (journal tronque : sous-compte)" if rep.get("box_log_partial") else "",
+        ", ebusd redemarre" if rep.get("box_restarted") else ""))
+    if rep.get("v5_lib_queue_dropped"):
+        print("  v5 : %d evenements perdus dans les files de la bibliotheque"
+              % rep["v5_lib_queue_dropped"])
 
 
 def save(snap, directory):

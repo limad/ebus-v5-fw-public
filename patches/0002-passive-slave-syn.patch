@@ -1,0 +1,31 @@
+# ebus-v5-fw : esclave muet apres l ACK maitre (SYN au lieu de NN).
+# Sans ce correctif, le Handler reste en passive_receive_slave et lit le
+# telegramme suivant (QQ <= 0x10, ex. le MiGo) comme une reponse d esclave :
+# le B510 du MiGo est manque. Trouve par la revue Gemini, reproduit par le
+# test « esclave muet puis B510 du MiGo ». A proposer en amont.
+diff --git a/src/ebus/core/handler.cpp b/src/ebus/core/handler.cpp
+index 6206906..36289fe 100644
+--- a/src/ebus/core/handler.cpp
++++ b/src/ebus/core/handler.cpp
+@@ -440,7 +440,20 @@ void Handler::passiveReceiveSlave(uint8_t byte) {
+     if (byte > SequenceLimits::max_data_bytes) {
+       if (bus_monitor_)
+         bus_monitor_->updateHandler([](auto& m) { m.invalid_bytes++; });
+-      callPassiveReset();
++      // ebus-v5-fw 0002 : sans changer d'etat, le telegramme suivant
++      // (QQ <= 0x10, ex. 0x10 = MiGo) serait lu comme NN d'esclave. Un SYN
++      // ici = esclave muet apres l'ACK maitre : on le signale et on revient
++      // a l'ecoute d'un maitre ; tout autre octet invalide : resynchro.
++      if (byte == Symbols::syn) {
++        callOnError(LogLevel::error, ProtocolError::error_passive_slave,
++                    SequenceState::err_seq_too_short,
++                    {passive_master_.data(), passive_master_.size()},
++                    {passive_slave_.data(), passive_slave_.size()});
++        callPassiveReset();
++        transitionTo(HandlerState::passive_receive_master);
++      } else {
++        callPassiveResync();
++      }
+       return;
+     }
+   }

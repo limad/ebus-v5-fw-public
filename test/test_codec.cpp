@@ -633,3 +633,13 @@ TEST_CASE("aucune allocation dans decode/encode", "[codec]") {
   CHECK(std::string(text) ==
         "5;61.5;17.00;1;09.12.2026;12:34:56;01 02 03;1;1;16711680");
 }
+
+// Revue Gemini (12) : ces sorties semblaient fausses ; ebusd 26.1 donne les
+// memes (« ebusctl encode », box, 2026-12-09). Le codec reste fidele a ebusd.
+TEST_CASE("dates et heures limites identiques a ebusd", "[codec][box][gemini]") {
+  CHECK(run_encode("BDA", "-.-.-") == "ffff00ff");
+  CHECK(run_encode("BDA", "09.12.2026") == "09120326");
+  CHECK(run_encode("BDA", "09.-.2026") == "09ff0526");
+  CHECK(run_encode("BTI", "24:00:30") == "300024");
+  CHECK(run_encode("VTI", "24:00:30") == "1e0018");
+}

@@ -296,3 +296,19 @@ TEST_CASE("bus virtuel : observation des reponses esclaves et des diffusions",
   CHECK(bc.master[1] == 0xfe);
   CHECK(bc.slave_len == 0);
 }
+
+// Revue Gemini : esclave muet apres l'ACK de la partie maitre (SYN a la
+// place de NN). La bibliotheque doit retrouver le debut du telegramme suivant.
+TEST_CASE("bus virtuel : esclave muet puis B510 du MiGo", "[hostile][gemini]") {
+  Bench bench;
+  Zero rng;
+  rescue::Rescue r(params(), rng, nowMs());
+  auto raw = masterFrame(0x31, "08b509030d0500");
+  raw.push_back(0x00);  // ACK de la chaudiere, puis rien : SYN
+  raw.push_back(0xaa);
+  bench.injectRaw(raw);
+  bench.vb().injectMasterSlaveMessage(0x10, kMigoMaster, "0101");
+  const auto d = bench.waitDetection(r, 2000);
+  CHECK(d.seen == rescue::Seen::foreign_ok);
+  CHECK(d.source == 0x10);
+}

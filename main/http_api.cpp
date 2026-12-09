@@ -139,7 +139,7 @@ esp_err_t getStatus(httpd_req_t* req) {
   j.key("listen_only").boolean(kListenOnly);
   j.key("signal").boolean(synRecent(now));
   j.key("last_syn_age_ms");
-  if (syn) j.num(now - syn); else j.null();
+  if (syn) j.num(now > syn ? now - syn : 0); else j.null();
   j.key("telegrams").num(telegrams).key("errors").num(errors);
   j.close('}');
   j.key("rescue").open('{').key("state").str(rescue::toString(st));
@@ -184,22 +184,26 @@ esp_err_t getSeen(httpd_req_t* req) {
 esp_err_t getMetrics(httpd_req_t* req) {
   begin(req);
   observe::JsonOut j(s_buf, sizeof s_buf, &sink, req);
-  uint32_t telegrams, errors, perr[kPerrSlots];
+  uint32_t telegrams, errors, perr[kPerrSlots], lib_dropped;
   {
     Lock l;
     telegrams = shared().telegrams;
     errors = shared().errors;
+    lib_dropped = shared().lib_dropped;
     std::memcpy(perr, shared().perr, sizeof perr);
   }
   j.open('{').key("fw").open('{');
   j.key("telegrams").num(telegrams).key("errors").num(errors);
   j.key("queue_dropped").num(droppedEvents());
+  j.key("lib_queue_dropped").num(lib_dropped);
   j.key("heap_min").num(esp_get_minimum_free_heap_size());
   j.key("errors_by_kind").open('{');
   for (size_t i = 1; i < sizeof kPerrNames / sizeof kPerrNames[0]; ++i)
     if (perr[i]) j.key(kPerrNames[i]).num(perr[i]);
+  uint32_t other = 0;
   for (size_t i = sizeof kPerrNames / sizeof kPerrNames[0]; i < kPerrSlots; ++i)
-    if (perr[i]) j.key("other").num(perr[i]);
+    other += perr[i];
+  if (other) j.key("other").num(other);
   j.close('}').close('}');
   j.key("bus");
   const ebus::Controller* c = controller();

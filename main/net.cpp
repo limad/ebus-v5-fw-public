@@ -29,6 +29,8 @@ esp_netif_t* s_sta = nullptr;
 std::atomic<bool> s_connected{false};
 std::atomic<bool> s_have_creds{false};
 std::atomic<uint32_t> s_disconnects{0};
+esp_timer_handle_t s_retry = nullptr;
+uint32_t s_retry_ms = 0;  // tache des evenements seulement
 
 bool loadCreds(wifi_config_t& cfg) {
   nvs_handle_t h;
@@ -59,7 +61,8 @@ void applyCreds() {
   esp_wifi_disconnect();
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
   esp_wifi_connect();
-  ESP_LOGI(TAG, "connexion a \"%s\"", reinterpret_cast<char*>(cfg.sta.ssid));
+  // %.32s : le champ ssid n'a pas de terminateur quand le SSID fait 32 octets
+  ESP_LOGI(TAG, "connexion a \"%.32s\"", reinterpret_cast<char*>(cfg.sta.ssid));
 }
 
 void onEvent(void*, esp_event_base_t base, int32_t id, void* data) {
@@ -68,12 +71,23 @@ void onEvent(void*, esp_event_base_t base, int32_t id, void* data) {
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
     s_connected = false;
     ++s_disconnects;
-    if (s_have_creds) esp_wifi_connect();  // la pile Wi-Fi espace les essais
+    // Reconnexion espacee (2 s, doublee jusqu'a 30 s) : sans routeur, des
+    // balayages Wi-Fi continus prendraient le coeur unique a la tache bus.
+    s_retry_ms = s_retry_ms == 0 ? 2000 : (s_retry_ms >= 15000 ? 30000 : s_retry_ms * 2);
+    if (s_have_creds && s_retry) {
+      esp_timer_stop(s_retry);
+      esp_timer_start_once(s_retry, uint64_t{s_retry_ms} * 1000);
+    }
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     const auto* ev = static_cast<ip_event_got_ip_t*>(data);
     s_connected = true;
+    s_retry_ms = 0;
     ESP_LOGI(TAG, "IP " IPSTR, IP2STR(&ev->ip_info.ip));
   }
+}
+
+void onRetry(void*) {
+  if (s_have_creds && !s_connected) esp_wifi_connect();
 }
 
 int cmdWifi(int argc, char** argv) {
@@ -83,11 +97,13 @@ int cmdWifi(int argc, char** argv) {
       return 1;
     }
     nvs_handle_t h;
-    ESP_ERROR_CHECK(nvs_open(kNs, NVS_READWRITE, &h));
-    nvs_set_str(h, "ssid", argv[2]);
-    nvs_set_str(h, "pass", argv[3]);
-    const esp_err_t err = nvs_commit(h);
-    nvs_close(h);
+    esp_err_t err = nvs_open(kNs, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+      err = nvs_set_str(h, "ssid", argv[2]);
+      if (err == ESP_OK) err = nvs_set_str(h, "pass", argv[3]);
+      if (err == ESP_OK) err = nvs_commit(h);
+      nvs_close(h);
+    }
     if (err != ESP_OK) {
       printf("ecriture NVS impossible : %s\n", esp_err_to_name(err));
       return 1;
@@ -98,10 +114,16 @@ int cmdWifi(int argc, char** argv) {
   }
   if (argc == 2 && std::strcmp(argv[1], "clear") == 0) {
     nvs_handle_t h;
-    ESP_ERROR_CHECK(nvs_open(kNs, NVS_READWRITE, &h));
-    nvs_erase_all(h);
-    nvs_commit(h);
-    nvs_close(h);
+    esp_err_t err = nvs_open(kNs, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+      err = nvs_erase_all(h);
+      if (err == ESP_OK) err = nvs_commit(h);
+      nvs_close(h);
+    }
+    if (err != ESP_OK) {
+      printf("effacement NVS impossible : %s\n", esp_err_to_name(err));
+      return 1;
+    }
     s_have_creds = false;
     esp_wifi_disconnect();
     printf("identifiants effaces\n");
@@ -161,6 +183,8 @@ void netStart() {
   esp_err_t err = nvs_flash_init();
   if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
       err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    ESP_LOGE(TAG, "NVS illisible (%s) : effacee, identifiants perdus",
+             esp_err_to_name(err));
     ESP_ERROR_CHECK(nvs_flash_erase());
     err = nvs_flash_init();
   }
@@ -171,6 +195,10 @@ void netStart() {
   esp_netif_set_hostname(s_sta, kHostname);
   wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
   ESP_ERROR_CHECK(esp_wifi_init(&init));
+  esp_timer_create_args_t retry = {};
+  retry.callback = &onRetry;
+  retry.name = "wifi_retry";
+  ESP_ERROR_CHECK(esp_timer_create(&retry, &s_retry));
   ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
                                              &onEvent, nullptr));
   ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,

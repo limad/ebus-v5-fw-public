@@ -72,6 +72,10 @@ void onTrace(const ebus::BusEventInfo& info) {
 bool startListening(ebus::Controller& controller) {
   ebus::EbusConfig cfg;
   cfg.runtime.address = 0xff;  // aucune adresse utile : on n'emet pas
+  // (esclave associe 0x04 : absent de ce bus, cf. ebusctl info)
+  // Explicite : la bibliotheque filtre les rappels d'erreur sous ce niveau,
+  // et les B510 en echec arrivent par des erreurs.
+  cfg.runtime.log_level = ebus::LogLevel::error;
   cfg.runtime.system_inquiry = false;
   cfg.runtime.system_response = false;
   cfg.runtime.device.scan_on_startup = false;
@@ -155,12 +159,20 @@ extern "C" void app_main() {
   app::httpStart();
   app::consoleStart();
 
+  // Au-dessus des taches ebus_reactor et httpd (5), sous le Wi-Fi et la
+  // tache bus : la boucle (100 ms) ne doit pas etre affamee par une charge
+  // HTTP, sinon la file s_events deborde.
+  vTaskPrioritySet(nullptr, 6);
+
   // Demarrage arrive jusqu'ici : l'image est gardee (retour arriere sinon).
+  // TODO E8 : ne valider qu'apres 2 min de bus sain (conception §7).
   esp_ota_mark_app_valid_cancel_rollback();
   ESP_ERROR_CHECK(esp_task_wdt_add(nullptr));
 
   rescue::State last_state = rescue.state();
   uint64_t last_stats = nowMs();
+  uint64_t last_lib_check = nowMs();
+  uint32_t lib_dropped_seen = 0;
   uint32_t telegrams = 0, errors = 0;
 
   for (;;) {
@@ -182,6 +194,24 @@ extern "C" void app_main() {
       if (ev.observed) ++telegrams;
       if (ev.counts_as_error) ++errors;
       logDetection(glue::apply(ev, rescue, kOwn, now));
+    }
+    // Pertes dans les files de la bibliotheque (evincees sans rappel) :
+    // relevees chaque seconde dans ses metriques, meme effet qu'une perte
+    // dans notre file.
+    if (s_controller != nullptr && now - last_lib_check >= 1000) {
+      last_lib_check = now;
+      uint32_t dropped = 0;
+      s_controller->fetchMetrics([&](const ebus::Metrics& m) {
+        dropped = m.reactor.protocol_queue_dropped +
+                  m.reactor.bus_queue_dropped +
+                  m.reactor.signal_queue_dropped;
+      });
+      if (dropped != lib_dropped_seen) {
+        lib_dropped_seen = dropped;
+        s_lost.store(true);
+        app::Lock l;
+        s_shared.lib_dropped = dropped;
+      }
     }
     if (s_lost.exchange(false)) rescue.onEventsLost(now);
     const uint64_t syn = s_last_syn_ms.load();
@@ -217,7 +247,7 @@ extern "C" void app_main() {
                "telegrammes %" PRIu32 ", erreurs %" PRIu32
                ", file pleine %" PRIu32 ", dernier SYN il y a %" PRIu64 " ms",
                telegrams, errors, s_dropped.load(),
-               syn ? now - syn : 0);
+               syn && now > syn ? now - syn : 0);
       last_stats = now;
     }
 
