@@ -212,7 +212,7 @@ extern "C" void app_main() {
                "telegrammes %" PRIu32 ", erreurs %" PRIu32
                ", file pleine %" PRIu32 ", dernier SYN il y a %" PRIu64 " ms",
                telegrams, errors, s_dropped.load(),
-               syn ? now - syn : UINT64_MAX);
+               syn ? now - syn : 0);
       last_stats = now;
     }
 

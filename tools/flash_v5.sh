@@ -6,6 +6,7 @@
 #                                       0x2b4000 sur ce v5 (USB-JTAG)
 #   tools/flash_v5.sh info              puce, MAC, taille de flash
 #   tools/flash_v5.sh listen_only       flashe la variante LISTEN_ONLY
+#   tools/flash_v5.sh update            reflashe l'application seule (garde le Wi-Fi)
 #   tools/flash_v5.sh monitor           console USB (Ctrl+] pour sortir)
 #   tools/flash_v5.sh restore FICHIER   reecrit une sauvegarde (retour arriere)
 # Le port est trouve par son identifiant USB Espressif (303a:1001) dans
@@ -59,6 +60,16 @@ case "$cmd" in
     # Table de partitions differente de celle d'origine : effacement complet
     # (la sauvegarde verifiee permet le retour arriere : « restore »).
     run "$dev" idf.py -B build-listen_only -p "$dev" erase-flash flash ;;
+  update)
+    # Application seule, sans effacement : la NVS (Wi-Fi) est gardee.
+    # esptool direct et non `idf.py app-flash` : celui-ci passe --diff-with,
+    # qui relit la flash par le stub, et le stub echoue sur ce v5.
+    dev="$(port)"
+    grep -q "^CONFIG_EBUS_V5_LISTEN_ONLY=y" "$ROOT/build-listen_only/sdkconfig" || {
+      echo "build-listen_only n'est pas LISTEN_ONLY : refuse" >&2; exit 3; }
+    run "$dev" esptool --chip esp32c3 --port "$dev" --no-stub write-flash \
+      --flash-mode dio --flash-freq 80m --flash-size 4MB \
+      0x10000 build-listen_only/ebus-v5-fw.bin ;;
   restore)
     dev="$(port)"; img="$(readlink -f "${2:?image de sauvegarde}")"
     (cd "$(dirname "$img")" && sha256sum -c "$(basename "$img").sha256")
@@ -66,5 +77,5 @@ case "$cmd" in
   monitor)
     dev="$(port)"; run "$dev" idf.py -B build-listen_only -p "$dev" monitor ;;
   *)
-    echo "usage : $0 info|backup|listen_only|monitor|restore FICHIER" >&2; exit 1 ;;
+    echo "usage : $0 info|backup|listen_only|update|monitor|restore FICHIER" >&2; exit 1 ;;
 esac

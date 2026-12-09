@@ -27,6 +27,24 @@ JsonOut& JsonOut::raw(const char* s, size_t n) {
   return *this;
 }
 
+JsonOut& JsonOut::boolean(bool v) {
+  raw(v ? "true" : "false");
+  need_comma_ = true;
+  return *this;
+}
+
+JsonOut& JsonOut::null() {
+  raw("null");
+  need_comma_ = true;
+  return *this;
+}
+
+JsonOut& JsonOut::value(const char* s, size_t n) {
+  raw(s, n);
+  need_comma_ = true;
+  return *this;
+}
+
 JsonOut& JsonOut::str(const char* s) {
   static const char kHex[] = "0123456789abcdef";
   put('"');

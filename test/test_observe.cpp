@@ -113,6 +113,18 @@ TEST_CASE("json : objets, tableaux, echappement, nombres", "[observe]") {
   CHECK(c.chunks > 1);
 }
 
+TEST_CASE("json : booleens et null suivis d'une cle", "[observe]") {
+  char buf[64];
+  Collect c;
+  JsonOut j(buf, sizeof buf, &Collect::sink, &c);
+  j.open('{').key("a").boolean(true).key("b").boolean(false).key("c").null();
+  j.key("d").value("{\"x\":1}", 7).key("e").open('[').item().boolean(true);
+  j.item().null().close(']').close('}');
+  REQUIRE(j.flush());
+  CHECK(c.out ==
+        "{\"a\":true,\"b\":false,\"c\":null,\"d\":{\"x\":1},\"e\":[true,null]}");
+}
+
 TEST_CASE("json : client parti, ecriture arretee", "[observe]") {
   char buf[4];
   Collect c;

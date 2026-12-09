@@ -24,7 +24,10 @@ class JsonOut {
   JsonOut& num(int64_t v);
   JsonOut& num(uint32_t v) { return num(static_cast<uint64_t>(v)); }
   JsonOut& num(int v) { return num(static_cast<int64_t>(v)); }
-  JsonOut& boolean(bool v) { return raw(v ? "true" : "false"); }
+  JsonOut& boolean(bool v);
+  JsonOut& null();
+  // Valeur JSON deja formee (ex. metriques de la bibliotheque).
+  JsonOut& value(const char* s, size_t n);
   JsonOut& hex(const uint8_t* data, size_t n);  // "0a1b..."
   JsonOut& open(char c);   // '{' ou '[' (avec virgule si besoin)
   JsonOut& close(char c);  // '}' ou ']'

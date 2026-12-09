@@ -138,7 +138,8 @@ esp_err_t getStatus(httpd_req_t* req) {
   j.key("ebus").open('{').key("started").boolean(started);
   j.key("listen_only").boolean(kListenOnly);
   j.key("signal").boolean(synRecent(now));
-  j.key("last_syn_age_ms").num(syn ? now - syn : UINT64_MAX);
+  j.key("last_syn_age_ms");
+  if (syn) j.num(now - syn); else j.null();
   j.key("telegrams").num(telegrams).key("errors").num(errors);
   j.close('}');
   j.key("rescue").open('{').key("state").str(rescue::toString(st));
@@ -206,11 +207,11 @@ esp_err_t getMetrics(httpd_req_t* req) {
     bool any = false;
     c->fetchMetrics([&](std::string_view s) {
       any = true;
-      j.raw(s.data(), s.size());
+      j.value(s.data(), s.size());
     });
-    if (!any) j.raw("null");
+    if (!any) j.null();
   } else {
-    j.raw("null");
+    j.null();
   }
   j.close('}');
   return finish(req, j);

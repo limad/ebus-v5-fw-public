@@ -90,3 +90,11 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
 - Demarrage : bootloader IDF 6.1, nos 6 partitions, « variante LISTEN_ONLY (RX IO7,
   TX non configure) », bus demarre en ecoute seule, tas libre 138 412 octets avec
   le Wi-Fi demarre, aucune erreur. Hors bus : `signal non`, 0 telegramme.
+- `/api/v1/status` renvoyait un JSON invalide (pas de virgule apres un booleen) :
+  corrige dans `JsonOut` (booleen, null et valeur brute posent la virgule), test ajoute.
+- Mise a jour sans effacement (`flash_v5.sh update`) : esptool direct par la ROM,
+  car `idf.py app-flash` passe `--diff-with` (relecture par le stub). Premier essai
+  rate parce qu'une console `idf.py monitor` tenait encore le port (application
+  a moitie effacee, NVS intacte) ; reecriture complete verifiee ensuite.
+- Wi-Fi saisi par la console : connecte (RSSI -48 dBm), garde apres mise a jour.
+  `/status`, `/seen`, `/metrics` valides (JSON), hors bus.
