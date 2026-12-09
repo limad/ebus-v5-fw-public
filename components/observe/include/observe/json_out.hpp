@@ -14,7 +14,7 @@ class JsonOut {
   using Sink = bool (*)(void* ctx, const char* data, size_t len);
 
   JsonOut(char* buf, size_t cap, Sink sink, void* ctx)
-      : buf_(buf), cap_(cap), sink_(sink), ctx_(ctx) {}
+      : buf_(buf), cap_(cap), sink_(sink), ctx_(ctx), ok_(buf && cap && sink) {}
 
   JsonOut& raw(const char* s);
   JsonOut& raw(const char* s, size_t n);
@@ -44,7 +44,7 @@ class JsonOut {
   size_t len_ = 0;
   Sink sink_;
   void* ctx_;
-  bool ok_ = true;
+  bool ok_;
   bool need_comma_ = false;
 };
 

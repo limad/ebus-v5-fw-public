@@ -23,6 +23,7 @@ Rescue::Rescue(const Params& params, Random& rng, uint64_t now_ms)
     : params_(params), rng_(rng) {
   for (auto& f : fail_since_) f = kNone;
   last_syn_ = now_ms;
+  last_tick_ = now_ms;
   err_window_start_ = now_ms;
   silence(Reason::boot, now_ms);
 }
@@ -99,7 +100,23 @@ void Rescue::onSendResult(bool ok, uint64_t now_ms) {
   if (!ok) silence(Reason::send_failed, now_ms);
 }
 
+void Rescue::onEventsLost(uint64_t now_ms) {
+  if (state_ != State::fault) silence(Reason::events_lost, now_ms);
+}
+
 Action Rescue::tick(uint64_t now_ms) {
+  if (now_ms < last_tick_) {
+    // Horloge qui recule : toutes les durees deviendraient fausses (elles
+    // sont non signees). On repart d'une fenetre complete, horodatages remis.
+    last_tick_ = now_ms;
+    last_send_ = now_ms;
+    pending_since_ = now_ms;
+    if (last_syn_ > now_ms) last_syn_ = 0;  // pas de SYN tant qu'on n'en revoit pas
+    for (auto& f : fail_since_) f = kNone;
+    if (state_ != State::fault) silence(Reason::clock_backwards, now_ms);
+    return Action::none;
+  }
+  last_tick_ = now_ms;
   if (state_ == State::fault) return Action::none;
   const Timing& t = params_.timing;
 
@@ -196,6 +213,8 @@ const char* toString(Reason r) {
     case Reason::takeover: return "takeover";
     case Reason::yield: return "yield";
     case Reason::resume: return "resume";
+    case Reason::events_lost: return "events_lost";
+    case Reason::clock_backwards: return "clock_backwards";
   }
   return "?";
 }

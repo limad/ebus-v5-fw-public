@@ -135,3 +135,12 @@ TEST_CASE("json : client parti, ecriture arretee", "[observe]") {
   CHECK_FALSE(j.ok());
   CHECK(c.out.size() == 4);
 }
+
+TEST_CASE("json : tampon de capacite nulle refuse", "[observe]") {
+  char buf[1];
+  Collect c;
+  JsonOut j(buf, 0, &Collect::sink, &c);
+  j.raw("abc");
+  CHECK_FALSE(j.flush());
+  CHECK(c.out.empty());
+}

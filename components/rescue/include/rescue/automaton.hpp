@@ -43,6 +43,8 @@ enum class Reason : uint8_t {
   takeover,
   yield,
   resume,
+  events_lost,      // file d'evenements pleine : une trame B510 a pu manquer
+  clock_backwards,  // horloge monotone qui recule
 };
 
 class Random {
@@ -68,6 +70,9 @@ class Rescue {
   void onDetection(const Detection& d, uint64_t now_ms);
   void onProtocolError(uint64_t now_ms);
   void onSendResult(bool ok, uint64_t now_ms);
+  // Des evenements du bus ont ete perdus (file pleine) : silence complet,
+  // on ne peut pas savoir si un autre maitre a ecrit B510.
+  void onEventsLost(uint64_t now_ms);
 
   // A appeler regulierement (≤ 1 s). Retourne send quand la trame doit
   // partir (le resultat revient par onSendResult), would_send en simulation.
@@ -100,6 +105,7 @@ class Rescue {
   uint64_t last_foreign_ = 0;   // dernier maitre actif vu
   uint64_t since_ = 0;          // entree dans l'etat courant
   uint64_t last_syn_ = 0;
+  uint64_t last_tick_ = 0;
   uint64_t last_send_ = 0;
   bool sent_once_ = false;
   bool pending_ = false;

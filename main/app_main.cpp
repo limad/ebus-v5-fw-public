@@ -40,6 +40,7 @@ uint8_t s_queue_storage[kQueueLen * sizeof(glue::Event)];
 QueueHandle_t s_events = nullptr;
 std::atomic<uint64_t> s_last_syn_ms{0};
 std::atomic<uint32_t> s_dropped{0};
+std::atomic<bool> s_lost{false};  // evenement perdu depuis le dernier tour
 
 app::Shared s_shared;
 const ebus::Controller* s_controller = nullptr;
@@ -58,7 +59,10 @@ void onProtocol(const ebus::ProtocolInfo& info) {
   if (ev.kind == glue::Event::Kind::ignore && !ev.observed &&
       !ev.counts_as_error)
     return;
-  if (xQueueSend(s_events, &ev, 0) != pdTRUE) s_dropped.fetch_add(1);
+  if (xQueueSend(s_events, &ev, 0) != pdTRUE) {
+    s_dropped.fetch_add(1);
+    s_lost.store(true);  // le secours doit le savoir : silence complet
+  }
 }
 
 void onTrace(const ebus::BusEventInfo& info) {
@@ -179,6 +183,7 @@ extern "C" void app_main() {
       if (ev.counts_as_error) ++errors;
       logDetection(glue::apply(ev, rescue, kOwn, now));
     }
+    if (s_lost.exchange(false)) rescue.onEventsLost(now);
     const uint64_t syn = s_last_syn_ms.load();
     if (syn != 0) rescue.onSyn(syn);
 

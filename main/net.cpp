@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Wi-Fi station seule (pas de point d'acces ni de portail) et console USB.
 // Identifiants dans la NVS, saisis par la console : `wifi set SSID MOTDEPASSE`.
+#include <atomic>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -25,21 +26,25 @@ constexpr const char* kNs = "wifi";
 constexpr const char* kHostname = "ebus-v5";
 
 esp_netif_t* s_sta = nullptr;
-volatile bool s_connected = false;
-volatile bool s_have_creds = false;
-uint32_t s_disconnects = 0;
+std::atomic<bool> s_connected{false};
+std::atomic<bool> s_have_creds{false};
+std::atomic<uint32_t> s_disconnects{0};
 
 bool loadCreds(wifi_config_t& cfg) {
   nvs_handle_t h;
   if (nvs_open(kNs, NVS_READONLY, &h) != ESP_OK) return false;
-  size_t ls = sizeof cfg.sta.ssid, lp = sizeof cfg.sta.password;
-  const bool ok =
-      nvs_get_str(h, "ssid", reinterpret_cast<char*>(cfg.sta.ssid), &ls) ==
-          ESP_OK &&
-      nvs_get_str(h, "pass", reinterpret_cast<char*>(cfg.sta.password), &lp) ==
-          ESP_OK;
+  // Tampons avec la place du terminateur : un SSID de 32 octets ou un mot
+  // de passe de 63 tiennent (les champs de wifi_config_t n'en ont pas).
+  char ssid[sizeof cfg.sta.ssid + 1] = {};
+  char pass[sizeof cfg.sta.password + 1] = {};
+  size_t ls = sizeof ssid, lp = sizeof pass;
+  const bool ok = nvs_get_str(h, "ssid", ssid, &ls) == ESP_OK &&
+                  nvs_get_str(h, "pass", pass, &lp) == ESP_OK;
   nvs_close(h);
-  return ok && cfg.sta.ssid[0] != 0;
+  if (!ok || ssid[0] == 0) return false;
+  std::memcpy(cfg.sta.ssid, ssid, std::strlen(ssid));
+  std::memcpy(cfg.sta.password, pass, std::strlen(pass));
+  return true;
 }
 
 void applyCreds() {
@@ -112,7 +117,7 @@ int cmdWifi(int argc, char** argv) {
     } else {
       printf("non connecte (%s), deconnexions %" PRIu32 "\n",
              s_have_creds ? "identifiants presents" : "aucun identifiant",
-             s_disconnects);
+             s_disconnects.load());
     }
     return 0;
   }

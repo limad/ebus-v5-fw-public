@@ -413,3 +413,51 @@ TEST_CASE("aucune trame tant qu'un envoi attend son resultat", "[automaton]") {
   r.onSyn(net.now);
   CHECK(r.tick(net.now) == Action::none);
 }
+
+
+TEST_CASE("evenements perdus : silence complet", "[automaton]") {
+  Net net;
+  FixedRng rng(0);
+  Rescue r(armed(), rng, net.now);
+  auto& n = net.add(r, 0x37);
+  net.run(320);
+  REQUIRE(r.state() == State::active);
+  r.onEventsLost(net.now);
+  CHECK(r.state() == State::listen);
+  CHECK(r.lastReason() == Reason::events_lost);
+  const int sent = n.sent;
+  net.run(299);
+  CHECK(n.sent == sent);  // fenetre complete avant de reprendre
+  net.run(2);
+  CHECK(r.state() == State::active);
+}
+
+TEST_CASE("horloge qui recule : silence et fenetre complete", "[automaton]") {
+  Net net;
+  FixedRng rng(0);
+  Rescue r(armed(), rng, net.now);
+  auto& n = net.add(r, 0x37);
+  net.run(320);
+  REQUIRE(r.state() == State::active);
+  const int sent = n.sent;
+  net.now -= 100 * S;  // recul de 100 s
+  r.onSyn(net.now);
+  CHECK(r.tick(net.now) == Action::none);
+  CHECK(r.state() == State::listen);
+  CHECK(r.lastReason() == Reason::clock_backwards);
+  net.run(299);
+  CHECK(n.sent == sent);
+  net.run(2);
+  CHECK(r.state() == State::active);
+}
+
+TEST_CASE("horloge qui recule en DEFAUT : reste en DEFAUT", "[automaton]") {
+  Net net;
+  FixedRng rng(0);
+  Rescue r(armed(), rng, net.now);
+  net.run(10);
+  r.enterFault(net.now);
+  net.now -= 5 * S;
+  r.tick(net.now);
+  CHECK(r.state() == State::fault);
+}

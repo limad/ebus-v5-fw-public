@@ -9,27 +9,27 @@
 #   tools/flash_v5.sh update            reflashe l'application seule (garde le Wi-Fi)
 #   tools/flash_v5.sh monitor           console USB (Ctrl+] pour sortir)
 #   tools/flash_v5.sh restore FICHIER   reecrit une sauvegarde (retour arriere)
-# Le port est trouve par son identifiant USB Espressif (303a:1001) dans
-# /dev/serial/by-id ; tout autre port est refuse (ttyUSB0 = RFXCOM ici).
+# Le port est celui du v5 lui-meme : lien /dev/serial/by-id de l'USB-JTAG
+# Espressif portant son numero de serie (= sa MAC, V5_SERIAL). Un autre
+# ESP32 branche n'est jamais vise ; tout autre port est refuse.
 # Le flashage de LISTEN_ONLY exige une sauvegarde prealable (retour arriere).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DOCKER="${DOCKER:-docker}"
 IMAGE="espressif/idf:v6.1"
 BACKUP_DIR="${BACKUP_DIR:-$ROOT/backup}"
+V5_SERIAL="${V5_SERIAL:-64:E8:33:09:69:C8}"
 
 port() {
-  local found=()
-  for p in /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*; do
-    [ -e "$p" ] && found+=("$(readlink -f "$p")")
-  done
-  if [ "${#found[@]}" -ne 1 ]; then
-    echo "v5 introuvable ou ambigu (${#found[@]} port(s) Espressif USB-JTAG)" >&2
+  local link="/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_${V5_SERIAL}-if00"
+  if [ ! -e "$link" ]; then
+    echo "v5 ($V5_SERIAL) introuvable dans /dev/serial/by-id" >&2
     exit 2
   fi
-  case "${found[0]}" in
-    /dev/ttyACM*) echo "${found[0]}" ;;
-    *) echo "port inattendu ${found[0]} : refuse" >&2; exit 2 ;;
+  local dev; dev="$(readlink -f "$link")"
+  case "$dev" in
+    /dev/ttyACM*) echo "$dev" ;;
+    *) echo "port inattendu $dev : refuse" >&2; exit 2 ;;
   esac
 }
 
