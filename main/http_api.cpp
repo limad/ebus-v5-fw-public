@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// API HTTP en lecture seule (E1) : /api/v1/status, /api/v1/seen,
+// /api/v1/metrics. Aucune route d'ecriture n'existe dans cette version.
+#include <cinttypes>
+#include <cstring>
+
+#include "esp_app_desc.h"
+#include "esp_chip_info.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_system.h"
+#include "esp_wifi.h"
+#include "sdkconfig.h"
+
+#include <ebus/controller.hpp>
+
+#include "observe/json_out.hpp"
+#include "shared.hpp"
+
+#if CONFIG_EBUS_V5_LISTEN_ONLY
+#include "bus_glue/listen_only_guard.hpp"
+#endif
+
+namespace app {
+namespace {
+
+constexpr const char* TAG = "http";
+#if CONFIG_EBUS_V5_LISTEN_ONLY
+constexpr bool kListenOnly = true;
+#else
+constexpr bool kListenOnly = false;
+#endif
+constexpr const char* kPerrNames[] = {
+    "none",
+    "passive_master",
+    "passive_master_ack",
+    "passive_slave",
+    "passive_slave_ack",
+    "reactive_master",
+    "reactive_master_ack",
+    "reactive_slave",
+    "reactive_slave_ack",
+    "active_master_echo",
+    "active_master",
+    "active_master_ack",
+    "active_slave",
+    "active_slave_ack",
+};
+
+bool sink(void* ctx, const char* d, size_t n) {
+  return httpd_resp_send_chunk(static_cast<httpd_req_t*>(ctx), d, n) ==
+         ESP_OK;
+}
+
+// Les gestionnaires tournent un par un dans la tache du serveur.
+char s_buf[1024];
+
+esp_err_t finish(httpd_req_t* req, observe::JsonOut& j) {
+  j.flush();
+  if (!j.ok()) return ESP_FAIL;
+  return httpd_resp_send_chunk(req, nullptr, 0);
+}
+
+void begin(httpd_req_t* req) {
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+}
+
+const char* resetCause() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "external";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    case ESP_RST_USB: return "usb";
+    case ESP_RST_JTAG: return "jtag";
+    default: return "unknown";
+  }
+}
+
+esp_err_t getStatus(httpd_req_t* req) {
+  begin(req);
+  const uint64_t now = nowMs();
+  observe::JsonOut j(s_buf, sizeof s_buf, &sink, req);
+  const esp_app_desc_t* app = esp_app_get_description();
+  esp_chip_info_t chip;
+  esp_chip_info(&chip);
+  uint8_t mac[6];
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+
+  j.open('{').key("running").boolean(true);
+  j.key("build").open('{').key("version").str(app->version);
+  j.key("date").str(app->date).key("idf").str(app->idf_ver);
+#if CONFIG_EBUS_V5_LISTEN_ONLY
+  j.key("variant").str("listen_only");
+#else
+  j.key("variant").str("normal");
+#endif
+  j.close('}');
+  j.key("chip").open('{').key("model").str("esp32c3");
+  j.key("revision").num(static_cast<uint32_t>(chip.revision)).close('}');
+  j.key("id").hex(mac, sizeof mac);
+  j.key("hostname").str("ebus-v5");
+  j.key("sta").open('{').key("connected").boolean(wifiConnected());
+  wifi_ap_record_t ap = {};
+  if (wifiConnected() && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+    j.key("ssid").str(reinterpret_cast<const char*>(ap.ssid));
+    j.key("rssi").num(static_cast<int>(ap.rssi));
+  }
+  j.close('}');
+  j.key("uptime").num(now / 1000);
+  j.key("heap").open('{').key("free").num(esp_get_free_heap_size());
+  j.key("min").num(esp_get_minimum_free_heap_size()).close('}');
+  j.key("resetCause").str(resetCause());
+
+  uint32_t telegrams, errors;
+  bool started;
+  uint64_t syn;
+  rescue::State st;
+  rescue::Reason why;
+  {
+    Lock l;
+    telegrams = shared().telegrams;
+    errors = shared().errors;
+    started = shared().bus_started;
+    syn = shared().last_syn_ms;
+    st = shared().rescue_state;
+    why = shared().rescue_reason;
+  }
+  j.key("ebus").open('{').key("started").boolean(started);
+  j.key("listen_only").boolean(kListenOnly);
+  j.key("signal").boolean(synRecent(now));
+  j.key("last_syn_age_ms").num(syn ? now - syn : UINT64_MAX);
+  j.key("telegrams").num(telegrams).key("errors").num(errors);
+  j.close('}');
+  j.key("rescue").open('{').key("state").str(rescue::toString(st));
+  j.key("reason").str(rescue::toString(why));
+  j.key("armed").boolean(false).key("simulation").boolean(true).close('}');
+  j.close('}');
+  return finish(req, j);
+}
+
+esp_err_t getSeen(httpd_req_t* req) {
+  begin(req);
+  const uint64_t now = nowMs();
+  observe::JsonOut j(s_buf, sizeof s_buf, &sink, req);
+  size_t n;
+  uint32_t overflow;
+  uint64_t total;
+  {
+    Lock l;
+    n = shared().seen.size();
+    overflow = shared().seen.overflow();
+    total = shared().seen.total();
+  }
+  j.open('{').key("now_ms").num(now).key("total").num(total);
+  j.key("overflow").num(overflow).key("entries").open('[');
+  // Les entrees ne sont jamais retirees : indice stable, copie une a une.
+  for (size_t i = 0; i < n && j.ok(); ++i) {
+    observe::SeenEntry e;
+    {
+      Lock l;
+      e = shared().seen.at(i);
+    }
+    j.open('{').key("key").hex(e.key, e.key_len);
+    j.key("count").num(e.count);
+    j.key("first_ms").num(e.first_ms).key("last_ms").num(e.last_ms);
+    j.key("master").hex(e.master, e.master_len);
+    j.key("slave").hex(e.slave, e.slave_len).close('}');
+  }
+  j.close(']').close('}');
+  return finish(req, j);
+}
+
+esp_err_t getMetrics(httpd_req_t* req) {
+  begin(req);
+  observe::JsonOut j(s_buf, sizeof s_buf, &sink, req);
+  uint32_t telegrams, errors, perr[kPerrSlots];
+  {
+    Lock l;
+    telegrams = shared().telegrams;
+    errors = shared().errors;
+    std::memcpy(perr, shared().perr, sizeof perr);
+  }
+  j.open('{').key("fw").open('{');
+  j.key("telegrams").num(telegrams).key("errors").num(errors);
+  j.key("queue_dropped").num(droppedEvents());
+  j.key("heap_min").num(esp_get_minimum_free_heap_size());
+  j.key("errors_by_kind").open('{');
+  for (size_t i = 1; i < sizeof kPerrNames / sizeof kPerrNames[0]; ++i)
+    if (perr[i]) j.key(kPerrNames[i]).num(perr[i]);
+  for (size_t i = sizeof kPerrNames / sizeof kPerrNames[0]; i < kPerrSlots; ++i)
+    if (perr[i]) j.key("other").num(perr[i]);
+  j.close('}').close('}');
+  j.key("bus");
+  const ebus::Controller* c = controller();
+  if (c != nullptr) {
+    bool any = false;
+    c->fetchMetrics([&](std::string_view s) {
+      any = true;
+      j.raw(s.data(), s.size());
+    });
+    if (!any) j.raw("null");
+  } else {
+    j.raw("null");
+  }
+  j.close('}');
+  return finish(req, j);
+}
+
+}  // namespace
+
+void httpStart() {
+  httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+  cfg.max_open_sockets = 3;
+  cfg.lru_purge_enable = true;
+  cfg.stack_size = 6144;
+  cfg.max_uri_handlers = 4;
+  httpd_handle_t server = nullptr;
+  if (httpd_start(&server, &cfg) != ESP_OK) {
+    ESP_LOGE(TAG, "serveur HTTP non demarre");
+    return;
+  }
+  const httpd_uri_t uris[] = {
+      {.uri = "/api/v1/status", .method = HTTP_GET, .handler = &getStatus,
+       .user_ctx = nullptr},
+      {.uri = "/api/v1/seen", .method = HTTP_GET, .handler = &getSeen,
+       .user_ctx = nullptr},
+      {.uri = "/api/v1/metrics", .method = HTTP_GET, .handler = &getMetrics,
+       .user_ctx = nullptr},
+  };
+  for (const auto& u : uris) httpd_register_uri_handler(server, &u);
+  ESP_LOGI(TAG, "API en lecture seule sur le port %d", cfg.server_port);
+}
+
+}  // namespace app

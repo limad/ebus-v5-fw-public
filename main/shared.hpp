@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Etat partage entre la tache principale (ecrit) et le serveur HTTP /
+// la console (lisent), sous un seul verrou. Les lecteurs ne gardent le
+// verrou que le temps de copier une entree, jamais pendant un envoi reseau.
+#pragma once
+
+#include <cstdint>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
+#include "observe/seen.hpp"
+#include "rescue/automaton.hpp"
+
+namespace ebus {
+class Controller;
+}
+
+namespace app {
+
+inline constexpr uint8_t kPerrSlots = 32;
+
+struct Shared {
+  SemaphoreHandle_t mtx = nullptr;
+  observe::SeenTable seen;
+  uint32_t telegrams = 0;  // telegrammes complets observes
+  uint32_t errors = 0;     // erreurs de niveau error
+  uint32_t perr[kPerrSlots] = {};  // par ebus::ProtocolError
+  uint64_t last_syn_ms = 0;
+  rescue::State rescue_state = rescue::State::listen;
+  rescue::Reason rescue_reason = rescue::Reason::boot;
+  bool bus_started = false;
+};
+
+Shared& shared();
+uint32_t droppedEvents();
+// Controleur du bus, ou nullptr s'il n'est pas demarre (variante normale).
+const ebus::Controller* controller();
+
+struct Lock {
+  Lock() { xSemaphoreTake(shared().mtx, portMAX_DELAY); }
+  ~Lock() { xSemaphoreGive(shared().mtx); }
+  Lock(const Lock&) = delete;
+  Lock& operator=(const Lock&) = delete;
+};
+
+uint64_t nowMs();
+bool synRecent(uint64_t now_ms);  // SYN vu depuis moins de 1 s
+
+// Reseau (net.cpp) et API (http_api.cpp).
+void netStart();
+void consoleStart();
+void httpStart();
+bool wifiConnected();
+
+}  // namespace app

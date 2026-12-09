@@ -79,3 +79,14 @@ if(Python3_FOUND)
   add_test(NAME ebusd2bundle
            COMMAND "${Python3_EXECUTABLE}" -I "${ROOT}/tools/test_ebusd2bundle.py")
 endif()
+
+# Niveau 1 : observation (table /seen) et JSON borne.
+add_subdirectory("${ROOT}/components/observe" observe)
+add_executable(test_observe "${ROOT}/test/test_observe.cpp")
+target_link_libraries(test_observe PRIVATE observe Catch2::Catch2WithMain)
+target_compile_options(test_observe PRIVATE -Wall -Wextra -Werror)
+catch_discover_tests(test_observe)
+if(Python3_FOUND)
+  add_test(NAME compare_e1
+           COMMAND "${Python3_EXECUTABLE}" -I "${ROOT}/tools/test_compare_e1.py")
+endif()

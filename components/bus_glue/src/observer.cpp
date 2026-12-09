@@ -36,6 +36,12 @@ bool rawMaster(ebus::ByteView v, Event& ev) {
   return true;
 }
 
+void copySlave(ebus::ByteView v, Event& ev) {
+  const size_t n = v.size() < kMaxSlave ? v.size() : kMaxSlave;
+  for (size_t i = 0; i < n; ++i) ev.slave[i] = v[i];
+  ev.slave_len = static_cast<uint8_t>(n);
+}
+
 bool isActiveError(ProtocolError e) {
   switch (e) {
     case ProtocolError::error_active_master_echo:
@@ -58,6 +64,12 @@ Event fromProtocolInfo(const ebus::ProtocolInfo& info) {
   ev.session_id = info.session_id;
 
   if (!info.is_error) {
+    if (info.message_type == ebus::MessageType::passive) {
+      // Vues deja desechappees, sans CRC.
+      ev.observed = true;
+      copyMaster(info.master_view, ev);
+      copySlave(info.slave_view, ev);
+    }
     if (info.message_type == ebus::MessageType::active) {
       ev.kind = Event::Kind::own_result;
       ev.outcome = rescue::Outcome::ok;
@@ -67,7 +79,6 @@ Event fromProtocolInfo(const ebus::ProtocolInfo& info) {
       // deja desechappee, sans CRC.
       ev.kind = Event::Kind::telegram;
       ev.outcome = rescue::Outcome::ok;
-      copyMaster(info.master_view, ev);
     }
     return ev;
   }
@@ -83,6 +94,7 @@ Event fromProtocolInfo(const ebus::ProtocolInfo& info) {
   }
 
   ev.counts_as_error = true;
+  ev.perr = static_cast<uint8_t>(info.protocol_error);
   switch (info.protocol_error) {
     case ProtocolError::error_passive_master_ack:
       // Maitre complet, CRC valide, mais ni ACK ni reprise acquittee.

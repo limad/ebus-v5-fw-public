@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E0 : socle. LISTEN_ONLY ecoute le bus et fait tourner l'automate de secours
-// en simulation (journal seulement). La variante normale compile le chemin
-// d'emission mais ne demarre pas le bus : rien ne peut emettre en E0.
+// E1 : LISTEN_ONLY ecoute le bus, tient la table /seen et fait tourner
+// l'automate de secours en simulation (journal seulement) ; Wi-Fi station,
+// console USB et API HTTP en lecture seule. La variante normale compile le
+// chemin d'emission mais ne demarre pas le bus : rien ne peut emettre.
 #include <atomic>
 #include <cinttypes>
 #include <cstdint>
@@ -19,6 +20,7 @@
 
 #include "bus_glue/observer.hpp"
 #include "rescue/automaton.hpp"
+#include "shared.hpp"
 
 #include <ebus/controller.hpp>
 #if CONFIG_EBUS_V5_LISTEN_ONLY
@@ -39,7 +41,10 @@ QueueHandle_t s_events = nullptr;
 std::atomic<uint64_t> s_last_syn_ms{0};
 std::atomic<uint32_t> s_dropped{0};
 
-uint64_t nowMs() { return static_cast<uint64_t>(esp_timer_get_time() / 1000); }
+app::Shared s_shared;
+const ebus::Controller* s_controller = nullptr;
+
+using app::nowMs;
 
 struct EspRandom : rescue::Random {
   uint32_t next() override { return esp_random(); }
@@ -50,7 +55,9 @@ struct EspRandom : rescue::Random {
 // d'autre (ni journal, ni allocation, ni attente).
 void onProtocol(const ebus::ProtocolInfo& info) {
   const glue::Event ev = glue::fromProtocolInfo(info);
-  if (ev.kind == glue::Event::Kind::ignore) return;
+  if (ev.kind == glue::Event::Kind::ignore && !ev.observed &&
+      !ev.counts_as_error)
+    return;
   if (xQueueSend(s_events, &ev, 0) != pdTRUE) s_dropped.fetch_add(1);
 }
 
@@ -96,13 +103,26 @@ void logDetection(const rescue::Detection& d) {
 
 }  // namespace
 
+namespace app {
+Shared& shared() { return s_shared; }
+uint32_t droppedEvents() { return s_dropped.load(); }
+const ebus::Controller* controller() { return s_controller; }
+uint64_t nowMs() { return static_cast<uint64_t>(esp_timer_get_time() / 1000); }
+bool synRecent(uint64_t now_ms) {
+  const uint64_t syn = s_last_syn_ms.load();
+  return syn != 0 && now_ms - syn < 1000;
+}
+}  // namespace app
+
 extern "C" void app_main() {
 #if CONFIG_EBUS_V5_LISTEN_ONLY
-  ESP_LOGI(TAG, "ebus-v5-fw E0, variante LISTEN_ONLY (RX IO%d, TX non configure)",
+  ESP_LOGI(TAG, "ebus-v5-fw E1, variante LISTEN_ONLY (RX IO%d, TX non configure)",
            CONFIG_EBUS_V5_RX_GPIO);
 #else
-  ESP_LOGW(TAG, "ebus-v5-fw E0, variante normale : bus NON demarre en E0");
+  ESP_LOGW(TAG, "ebus-v5-fw E1, variante normale : bus NON demarre");
 #endif
+  static StaticSemaphore_t mtx_buf;
+  s_shared.mtx = xSemaphoreCreateMutexStatic(&mtx_buf);
 
   s_events = xQueueCreateStatic(kQueueLen, sizeof(glue::Event),
                                 s_queue_storage, &s_queue_buf);
@@ -117,10 +137,19 @@ extern "C" void app_main() {
 
 #if CONFIG_EBUS_V5_LISTEN_ONLY
   static ebus::Controller controller;
-  if (!startListening(controller)) {
+  if (startListening(controller)) {
+    s_controller = &controller;
+    app::Lock l;
+    s_shared.bus_started = true;
+  } else {
     ESP_LOGE(TAG, "demarrage de l'ecoute impossible");
   }
 #endif
+  // Reseau apres le bus : la bibliotheque installe le service d'interruptions
+  // GPIO elle-meme.
+  app::netStart();
+  app::httpStart();
+  app::consoleStart();
 
   // Demarrage arrive jusqu'ici : l'image est gardee (retour arriere sinon).
   esp_ota_mark_app_valid_cancel_rollback();
@@ -134,7 +163,19 @@ extern "C" void app_main() {
     const uint64_t now = nowMs();
     glue::Event ev;
     while (xQueueReceive(s_events, &ev, 0) == pdTRUE) {
-      if (ev.kind == glue::Event::Kind::telegram) ++telegrams;
+      {
+        app::Lock l;
+        if (ev.observed) {
+          ++s_shared.telegrams;
+          s_shared.seen.record(ev.master, ev.len, ev.slave, ev.slave_len, now);
+        }
+        if (ev.counts_as_error) {
+          ++s_shared.errors;
+          ++s_shared.perr[ev.perr < app::kPerrSlots ? ev.perr
+                                                    : app::kPerrSlots - 1];
+        }
+      }
+      if (ev.observed) ++telegrams;
       if (ev.counts_as_error) ++errors;
       logDetection(glue::apply(ev, rescue, kOwn, now));
     }
@@ -154,6 +195,12 @@ extern "C" void app_main() {
         break;
     }
 
+    {
+      app::Lock l;
+      s_shared.last_syn_ms = syn;
+      s_shared.rescue_state = rescue.state();
+      s_shared.rescue_reason = rescue.lastReason();
+    }
     if (rescue.state() != last_state) {
       ESP_LOGW(TAG, "secours : %s -> %s (%s)", rescue::toString(last_state),
                rescue::toString(rescue.state()),

@@ -267,3 +267,32 @@ TEST_CASE("bus virtuel : maitre qui echoue en boucle puis alerte et reprise",
   CHECK(r.foreignFailing());
   CHECK(would > 0);  // la fenetre normale a repris malgre les tentatives
 }
+
+TEST_CASE("bus virtuel : observation des reponses esclaves et des diffusions",
+          "[hostile][observe]") {
+  Bench bench;
+  bench.vb().injectMasterSlaveMessage(0x31, "08b509030d0500", "0201ff");
+  bench.vb().injectMasterMessage(0x10, "feb5050327000b");  // diffusion
+  std::vector<glue::Event> seen;
+  waitFor(
+      [&] {
+        for (const auto& ev : bench.take())
+          if (ev.observed) seen.push_back(ev);
+        return seen.size() >= 2;
+      },
+      2000);
+  REQUIRE(seen.size() == 2);
+  const auto& ms = seen[0];
+  CHECK(ms.kind == glue::Event::Kind::telegram);
+  REQUIRE(ms.len == 8);
+  CHECK(ms.master[0] == 0x31);
+  CHECK(ms.master[1] == 0x08);
+  CHECK(ms.master[7] == 0x00);
+  REQUIRE(ms.slave_len == 3);  // NN DB DB, sans CRC
+  CHECK(ms.slave[0] == 0x02);
+  CHECK(ms.slave[2] == 0xff);
+  const auto& bc = seen[1];
+  CHECK(bc.kind == glue::Event::Kind::ignore);  // le secours n'en fait rien
+  CHECK(bc.master[1] == 0xfe);
+  CHECK(bc.slave_len == 0);
+}

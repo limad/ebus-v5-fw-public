@@ -50,3 +50,27 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
   15 tests unitaires OK sur l'extrait reel (`test/data/`).
 - `ctest --test-dir build-host` : 58/58 (dont `ebusd2bundle`).
 - CI GitHub Actions ecrite (`.github/workflows/ci.yml`) ; premier passage : voir la PR.
+
+## E1, partie 1 : code et outils (sans materiel) — 2026-12-09
+
+- `glue::Event` porte aussi la reponse esclave et un indicateur `observed` (tout
+  telegramme complet, diffusions et maitre-maitre compris) ; `kind` reste reserve
+  au secours. Nouveau cas sur le bus virtuel : reponse esclave et diffusion observees.
+- `components/observe` : table `/seen` (cle QQ ZZ PB SB + 4 DB au plus, 1 pour une
+  diffusion, comme `Message::createKey()` d'ebusd pour un inconnu ; 256 cles,
+  debordement compte) et ecriture JSON par morceaux sans allocation.
+- Firmware : Wi-Fi station (identifiants en NVS par la console USB : `wifi set`),
+  economie d'energie coupee ; console `wifi`, `status`, `reboot` ; API HTTP en
+  **lecture seule** `/api/v1/status`, `/api/v1/seen`, `/api/v1/metrics` (les
+  metriques de la bibliotheque y sont reprises). Aucune route d'ecriture.
+- Tailles : LISTEN_ONLY 1 046 030 octets (43 % libres dans la partition),
+  DRAM statique 136 304 / 321 296 ; normale 917 264 octets, DRAM 131 198.
+- `tools/compare_e1.py` (box) : instantanes v5 + `ebusctl grab result all` +
+  `ebusctl info` + lignes `[bus]` du journal ebusd ; ecarts par QQ ZZ PB SB,
+  donnees identiques, erreurs. `tools/flash_v5.sh` : port trouve par
+  l'identifiant USB Espressif (jamais ttyUSB*), sauvegarde de la flash
+  d'origine exigee avant tout flashage.
+- `ctest` : 65/65.
+- Reference box avant le v5 : lignes `[bus]` WARNING/ERROR du journal ebusd par
+  heure le 2026-12-09 : 231, 68, 57, 82, 60, 225, 187 (15 h-22 h). Tres variable :
+  la comparaison « perturbation » demande une fenetre longue avant et pendant.

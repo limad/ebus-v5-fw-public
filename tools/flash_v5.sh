@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Flashe le v5 par l'USB (USB-Serial-JTAG de l'ESP32-C3), dans espressif/idf.
+#   tools/flash_v5.sh backup            sauvegarde la flash entiere (4 Mo)
+#   tools/flash_v5.sh info              puce, MAC, taille de flash
+#   tools/flash_v5.sh listen_only       flashe la variante LISTEN_ONLY
+#   tools/flash_v5.sh monitor           console USB (Ctrl+] pour sortir)
+# Le port est trouve par son identifiant USB Espressif (303a:1001) dans
+# /dev/serial/by-id ; tout autre port est refuse (ttyUSB0 = RFXCOM ici).
+# Le flashage de LISTEN_ONLY exige une sauvegarde prealable (retour arriere).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DOCKER="${DOCKER:-docker}"
+IMAGE="espressif/idf:v6.1"
+BACKUP_DIR="${BACKUP_DIR:-$ROOT/backup}"
+
+port() {
+  local found=()
+  for p in /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*; do
+    [ -e "$p" ] && found+=("$(readlink -f "$p")")
+  done
+  if [ "${#found[@]}" -ne 1 ]; then
+    echo "v5 introuvable ou ambigu (${#found[@]} port(s) Espressif USB-JTAG)" >&2
+    exit 2
+  fi
+  case "${found[0]}" in
+    /dev/ttyACM*) echo "${found[0]}" ;;
+    *) echo "port inattendu ${found[0]} : refuse" >&2; exit 2 ;;
+  esac
+}
+
+run() {
+  local dev="$1"; shift
+  $DOCKER run --rm -it -u "$(id -u):$(id -g)" --group-add "$(stat -c %g "$dev")" \
+    -e HOME=/tmp --device "$dev" -v "$ROOT:/project" -w /project "$IMAGE" "$@"
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  info)
+    dev="$(port)"; run "$dev" esptool --port "$dev" flash-id ;;
+  backup)
+    dev="$(port)"; mkdir -p "$BACKUP_DIR"
+    out="backup/v5-origine-$(date +%Y%m%d-%H%M%S).bin"
+    run "$dev" esptool --port "$dev" --baud 921600 read-flash 0 0x400000 "/project/$out"
+    sha256sum "$ROOT/$out" | tee "$ROOT/$out.sha256" ;;
+  listen_only)
+    dev="$(port)"
+    ls "$BACKUP_DIR"/v5-origine-*.bin >/dev/null 2>&1 || {
+      echo "aucune sauvegarde dans $BACKUP_DIR : lancer d'abord « backup »" >&2; exit 3; }
+    [ -f "$ROOT/build-listen_only/ebus-v5-fw.bin" ] || {
+      echo "compiler d'abord : tools/build_fw.sh listen_only" >&2; exit 3; }
+    grep -q "^CONFIG_EBUS_V5_LISTEN_ONLY=y" "$ROOT/build-listen_only/sdkconfig" || {
+      echo "build-listen_only n'est pas LISTEN_ONLY : refuse" >&2; exit 3; }
+    run "$dev" idf.py -B build-listen_only -p "$dev" flash ;;
+  monitor)
+    dev="$(port)"; run "$dev" idf.py -B build-listen_only -p "$dev" monitor ;;
+  *)
+    echo "usage : $0 info|backup|listen_only|monitor" >&2; exit 1 ;;
+esac

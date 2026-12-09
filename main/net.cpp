@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Wi-Fi station seule (pas de point d'acces ni de portail) et console USB.
+// Identifiants dans la NVS, saisis par la console : `wifi set SSID MOTDEPASSE`.
+#include <cinttypes>
+#include <cstdio>
+#include <cstring>
+
+#include "esp_console.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+
+#include "shared.hpp"
+
+namespace app {
+namespace {
+
+constexpr const char* TAG = "net";
+constexpr const char* kNs = "wifi";
+constexpr const char* kHostname = "ebus-v5";
+
+esp_netif_t* s_sta = nullptr;
+volatile bool s_connected = false;
+volatile bool s_have_creds = false;
+uint32_t s_disconnects = 0;
+
+bool loadCreds(wifi_config_t& cfg) {
+  nvs_handle_t h;
+  if (nvs_open(kNs, NVS_READONLY, &h) != ESP_OK) return false;
+  size_t ls = sizeof cfg.sta.ssid, lp = sizeof cfg.sta.password;
+  const bool ok =
+      nvs_get_str(h, "ssid", reinterpret_cast<char*>(cfg.sta.ssid), &ls) ==
+          ESP_OK &&
+      nvs_get_str(h, "pass", reinterpret_cast<char*>(cfg.sta.password), &lp) ==
+          ESP_OK;
+  nvs_close(h);
+  return ok && cfg.sta.ssid[0] != 0;
+}
+
+void applyCreds() {
+  wifi_config_t cfg = {};
+  s_have_creds = loadCreds(cfg);
+  if (!s_have_creds) {
+    ESP_LOGW(TAG, "aucun identifiant Wi-Fi : console USB, `wifi set SSID MDP`");
+    return;
+  }
+  cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+  cfg.sta.pmf_cfg.capable = true;
+  esp_wifi_disconnect();
+  ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
+  esp_wifi_connect();
+  ESP_LOGI(TAG, "connexion a \"%s\"", reinterpret_cast<char*>(cfg.sta.ssid));
+}
+
+void onEvent(void*, esp_event_base_t base, int32_t id, void* data) {
+  if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+    applyCreds();
+  } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+    s_connected = false;
+    ++s_disconnects;
+    if (s_have_creds) esp_wifi_connect();  // la pile Wi-Fi espace les essais
+  } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+    const auto* ev = static_cast<ip_event_got_ip_t*>(data);
+    s_connected = true;
+    ESP_LOGI(TAG, "IP " IPSTR, IP2STR(&ev->ip_info.ip));
+  }
+}
+
+int cmdWifi(int argc, char** argv) {
+  if (argc >= 2 && std::strcmp(argv[1], "set") == 0 && argc == 4) {
+    if (std::strlen(argv[2]) > 32 || std::strlen(argv[3]) > 63) {
+      printf("SSID <= 32, mot de passe <= 63 caracteres\n");
+      return 1;
+    }
+    nvs_handle_t h;
+    ESP_ERROR_CHECK(nvs_open(kNs, NVS_READWRITE, &h));
+    nvs_set_str(h, "ssid", argv[2]);
+    nvs_set_str(h, "pass", argv[3]);
+    const esp_err_t err = nvs_commit(h);
+    nvs_close(h);
+    if (err != ESP_OK) {
+      printf("ecriture NVS impossible : %s\n", esp_err_to_name(err));
+      return 1;
+    }
+    printf("enregistre, connexion...\n");
+    applyCreds();
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "clear") == 0) {
+    nvs_handle_t h;
+    ESP_ERROR_CHECK(nvs_open(kNs, NVS_READWRITE, &h));
+    nvs_erase_all(h);
+    nvs_commit(h);
+    nvs_close(h);
+    s_have_creds = false;
+    esp_wifi_disconnect();
+    printf("identifiants effaces\n");
+    return 0;
+  }
+  if (argc == 1 || (argc == 2 && std::strcmp(argv[1], "status") == 0)) {
+    wifi_ap_record_t ap = {};
+    esp_netif_ip_info_t ip = {};
+    esp_netif_get_ip_info(s_sta, &ip);
+    if (s_connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+      printf("connecte a \"%s\", RSSI %d dBm, IP " IPSTR "\n",
+             reinterpret_cast<char*>(ap.ssid), ap.rssi, IP2STR(&ip.ip));
+    } else {
+      printf("non connecte (%s), deconnexions %" PRIu32 "\n",
+             s_have_creds ? "identifiants presents" : "aucun identifiant",
+             s_disconnects);
+    }
+    return 0;
+  }
+  printf("usage : wifi [status] | wifi set SSID MOTDEPASSE | wifi clear\n");
+  return 1;
+}
+
+int cmdStatus(int, char**) {
+  const uint64_t now = nowMs();
+  uint32_t telegrams, errors;
+  size_t keys;
+  bool started;
+  {
+    Lock l;
+    telegrams = shared().telegrams;
+    errors = shared().errors;
+    keys = shared().seen.size();
+    started = shared().bus_started;
+  }
+  printf("uptime %" PRIu64 " s, tas %" PRIu32 " (min %" PRIu32 ")\n",
+         now / 1000, esp_get_free_heap_size(),
+         esp_get_minimum_free_heap_size());
+  printf("bus %s, signal %s, telegrammes %" PRIu32 ", erreurs %" PRIu32
+         ", cles %u, file pleine %" PRIu32 "\n",
+         started ? "demarre (ecoute seule)" : "NON demarre",
+         synRecent(now) ? "oui" : "non", telegrams, errors,
+         static_cast<unsigned>(keys), droppedEvents());
+  return 0;
+}
+
+int cmdReboot(int, char**) {
+  esp_restart();
+  return 0;
+}
+
+}  // namespace
+
+bool wifiConnected() { return s_connected; }
+
+void netStart() {
+  esp_err_t err = nvs_flash_init();
+  if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
+      err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    ESP_ERROR_CHECK(nvs_flash_erase());
+    err = nvs_flash_init();
+  }
+  ESP_ERROR_CHECK(err);
+  ESP_ERROR_CHECK(esp_netif_init());
+  ESP_ERROR_CHECK(esp_event_loop_create_default());
+  s_sta = esp_netif_create_default_wifi_sta();
+  esp_netif_set_hostname(s_sta, kHostname);
+  wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+  ESP_ERROR_CHECK(esp_wifi_init(&init));
+  ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                             &onEvent, nullptr));
+  ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                             &onEvent, nullptr));
+  ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+  ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+  ESP_ERROR_CHECK(esp_wifi_start());
+  // Pas d'economie d'energie : latence des interruptions UART stable.
+  esp_wifi_set_ps(WIFI_PS_NONE);
+}
+
+void consoleStart() {
+  esp_console_repl_t* repl = nullptr;
+  esp_console_repl_config_t cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
+  cfg.prompt = "ebus-v5>";
+  cfg.max_cmdline_length = 160;
+  esp_console_dev_usb_serial_jtag_config_t dev =
+      ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
+  ESP_ERROR_CHECK(esp_console_new_repl_usb_serial_jtag(&dev, &cfg, &repl));
+  const esp_console_cmd_t cmds[] = {
+      {.command = "wifi",
+       .help = "wifi [status] | wifi set SSID MOTDEPASSE | wifi clear",
+       .hint = nullptr, .func = &cmdWifi, .argtable = nullptr,
+       .func_w_context = nullptr, .context = nullptr},
+      {.command = "status", .help = "etat du bus et de la memoire",
+       .hint = nullptr, .func = &cmdStatus, .argtable = nullptr,
+       .func_w_context = nullptr, .context = nullptr},
+      {.command = "reboot", .help = "redemarrer", .hint = nullptr,
+       .func = &cmdReboot, .argtable = nullptr, .func_w_context = nullptr,
+       .context = nullptr},
+  };
+  for (const auto& c : cmds) ESP_ERROR_CHECK(esp_console_cmd_register(&c));
+  ESP_ERROR_CHECK(esp_console_start_repl(repl));
+}
+
+}  // namespace app

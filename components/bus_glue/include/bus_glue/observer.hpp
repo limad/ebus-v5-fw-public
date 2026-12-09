@@ -17,6 +17,8 @@ namespace glue {
 
 // QQ ZZ PB SB NN + 16 octets de donnees + CRC, une fois desechappe.
 inline constexpr uint8_t kMaxMaster = 22;
+// NN + 16 octets de donnees + CRC.
+inline constexpr uint8_t kMaxSlave = 18;
 
 struct Event {
   enum class Kind : uint8_t {
@@ -31,6 +33,13 @@ struct Event {
   uint8_t len = 0;
   uint8_t master[kMaxMaster] = {};  // QQ ZZ PB SB NN DB.. (sans CRC)
   uint32_t session_id = 0;
+  // Observation (table /seen, compteurs) : independant de kind, qui ne sert
+  // qu'au secours. Vrai pour tout telegramme complet vu sur le bus, diffusions
+  // et maitre-maitre compris.
+  bool observed = false;
+  uint8_t slave_len = 0;
+  uint8_t slave[kMaxSlave] = {};  // NN DB.. (sans CRC), vide sans esclave
+  uint8_t perr = 0;               // ebus::ProtocolError si erreur, sinon 0
 };
 
 Event fromProtocolInfo(const ebus::ProtocolInfo& info);
