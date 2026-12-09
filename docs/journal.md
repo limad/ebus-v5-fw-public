@@ -165,3 +165,6 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
   0 erreur, 0 perte, aucune ligne d'erreur cote box.
 - Pile libre au plus bas de la tache ebus_bus : 980 octets sur 2048 (a suivre).
 - Comparaison 24 h lancee : `runs/e1-20261210-0018/` (hors depot).
+- LED verte (IO20) allumee a la reception (100 ms apres tout octet hors SYN).
+  Elle est **active a l'etat bas** sur le v5 (constate : a l'etat haut, elle
+  restait allumee). Installe par la mise a jour reseau (41ab786-lo).
