@@ -1,12 +1,76 @@
 # Prompt : revue indépendante d'ebus-v5-fw (pour Gemini)
 
-À coller tel quel, avec en pièce jointe le fichier produit par `tools/pack_review.sh --with-lib` (`build-review/ebus-v5-fw-<commit>+lib.txt`, ~440 Ko). Cette fois, le fichier contient aussi les sources utiles de la bibliothèque yuhu-/ebus, avec le correctif appliqué. Ajoute `docs/firmware_v5_conception.md` du dépôt jeebusd si tu veux qu'il juge aussi la conformité à la conception.
+À coller tel quel dans Gemini, sans pièce jointe : il lit le code sur GitHub, aux commits figés ci-dessous. Le dépôt public est `limad/ebus-v5-fw-public`, commit `c4ceb4f`. La bibliothèque est `yuhu-/ebus`, commit `1c9f4f9`.
 
-Le prompt ne lui donne pas les conclusions de la revue GPT-6 (`docs/revues/`), pour qu'il ne s'appuie pas dessus.
+Le prompt ne lui donne pas les conclusions de la revue GPT-6 (`docs/revues/`), pour qu'il ne s'appuie pas dessus. S'il ne peut pas ouvrir les liens, repli : `tools/pack_review.sh --with-lib` produit un fichier unique à joindre.
 
 ---
 
-Tu es relecteur expert en firmware embarqué : ESP-IDF 6.1, FreeRTOS, ESP32-C3, C++17 sans exceptions, protocole eBUS. Fais une **revue indépendante** du projet joint, en français. Le fichier contient notre code **et** les fichiers de la bibliothèque yuhu-/ebus dont dépend la sécurité. Ceux-ci sont marqués `BIBLIOTHEQUE`, et le correctif `patches/0001-esp-rx-only.patch` y est déjà appliqué. **Appuie-toi sur leur code réel, pas sur des suppositions.**
+Tu es relecteur expert en firmware embarqué : ESP-IDF 6.1, FreeRTOS, ESP32-C3, C++17 sans exceptions, protocole eBUS. Fais une **revue indépendante** du projet ci-dessous, en français. **Lis le code sur GitHub** aux adresses données. Elles sont figées sur un commit : lis exactement ces versions, pas la branche courante. **Appuie-toi sur le code réel, pas sur des suppositions.** Si un lien ne s'ouvre pas, dis-le, et dis quelles conclusions en dépendent.
+
+## Où lire
+
+- **Notre dépôt** : https://github.com/limad/ebus-v5-fw-public/tree/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1
+  - Conception : https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/docs/conception.md (§4 pour le secours, §7 pour la sortie TX, §10 pour la feuille de route).
+  - Journal des résultats réels : https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/docs/journal.md
+- **Notre code** : un fichier par ligne, au format brut.
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/CMakeLists.txt
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/bus_glue/CMakeLists.txt
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/bus_glue/include/bus_glue/listen_only_guard.hpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/bus_glue/include/bus_glue/observer.hpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/bus_glue/src/observer.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/codec/CMakeLists.txt
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/codec/include/codec/codec.hpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/codec/src/datetime.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/codec/src/fields.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/codec/src/internal.hpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/codec/src/number.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/codec/src/spec.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/ebus/CMakeLists.txt
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/observe/CMakeLists.txt
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/observe/include/observe/json_out.hpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/observe/include/observe/seen.hpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/observe/src/json_out.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/observe/src/seen.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/rescue/CMakeLists.txt
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/rescue/include/rescue/automaton.hpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/rescue/include/rescue/detector.hpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/rescue/include/rescue/setmode.hpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/rescue/src/automaton.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/rescue/src/detector.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/components/rescue/src/setmode.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/main/CMakeLists.txt
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/main/Kconfig.projbuild
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/main/app_main.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/main/http_api.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/main/net.cpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/main/shared.hpp
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/partitions.csv
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/patches/0001-esp-rx-only.patch
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/sdkconfig.defaults
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/sdkconfig.listen_only
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/tools/apply_patches.sh
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/tools/build_fw.sh
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/tools/compare_e1.py
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/tools/ebusd2bundle.py
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/tools/flash_v5.sh
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/tools/gen_vectors.sh
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/tools/pack_review.sh
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/tools/test_compare_e1.py
+  - https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/tools/test_ebusd2bundle.py
+- **Bibliothèque yuhu-/ebus**, fixée par sous-module : https://github.com/yuhu-/ebus/tree/1c9f4f929d6bfb6bd1b23877b4bfbcd5c76f9b75
+
+  Elle est publiée **sans** notre correctif. Lis https://raw.githubusercontent.com/limad/ebus-v5-fw-public/c4ceb4f64c14cc256eb35d4b07cb0ed01a23a8e1/patches/0001-esp-rx-only.patch et applique-le mentalement à `bus_esp.cpp`. Le firmware est compilé avec `EBUS_ESP_RX_ONLY=1` en `LISTEN_ONLY`. Les fichiers utiles :
+  - https://raw.githubusercontent.com/yuhu-/ebus/1c9f4f929d6bfb6bd1b23877b4bfbcd5c76f9b75/src/ebus/platform/esp/bus_esp.cpp
+  - https://raw.githubusercontent.com/yuhu-/ebus/1c9f4f929d6bfb6bd1b23877b4bfbcd5c76f9b75/src/ebus/core/handler.cpp
+  - https://raw.githubusercontent.com/yuhu-/ebus/1c9f4f929d6bfb6bd1b23877b4bfbcd5c76f9b75/src/ebus/app/reactor.cpp
+  - https://raw.githubusercontent.com/yuhu-/ebus/1c9f4f929d6bfb6bd1b23877b4bfbcd5c76f9b75/src/ebus/app/controller.cpp
+  - https://raw.githubusercontent.com/yuhu-/ebus/1c9f4f929d6bfb6bd1b23877b4bfbcd5c76f9b75/src/ebus/app/scheduler.cpp
+  - https://raw.githubusercontent.com/yuhu-/ebus/1c9f4f929d6bfb6bd1b23877b4bfbcd5c76f9b75/include/ebus/callbacks.hpp
+  - https://raw.githubusercontent.com/yuhu-/ebus/1c9f4f929d6bfb6bd1b23877b4bfbcd5c76f9b75/include/ebus/controller.hpp
+  - https://raw.githubusercontent.com/yuhu-/ebus/1c9f4f929d6bfb6bd1b23877b4bfbcd5c76f9b75/src/ebus/platform/service_thread.hpp
+  - https://raw.githubusercontent.com/yuhu-/ebus/1c9f4f929d6bfb6bd1b23877b4bfbcd5c76f9b75/include/ebus/detail/protocol_limits.hpp
+  - Ouvre tout autre fichier du même commit si une question l'exige.
 
 ## Contexte
 
