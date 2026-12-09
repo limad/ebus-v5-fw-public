@@ -44,6 +44,38 @@ constexpr bool kListenOnly = true;
 constexpr bool kListenOnly = false;
 #endif
 
+#if CONFIG_EBUS_V5_LED_ACTIVE_LOW
+constexpr bool kLedActiveLow = true;
+#else
+constexpr bool kLedActiveLow = false;
+#endif
+
+std::atomic<bool> s_rx_activity{false};
+
+// LED verte : allumee pendant un tour de boucle (100 ms) apres tout octet
+// recu autre que SYN.
+void ledInit() {
+#if CONFIG_EBUS_V5_LED_RX_GPIO >= 0
+  gpio_config_t c = {};
+  c.pin_bit_mask = 1ULL << CONFIG_EBUS_V5_LED_RX_GPIO;
+  c.mode = GPIO_MODE_OUTPUT;
+  c.intr_type = GPIO_INTR_DISABLE;
+  if (gpio_config(&c) == ESP_OK)
+    gpio_set_level(static_cast<gpio_num_t>(CONFIG_EBUS_V5_LED_RX_GPIO),
+                   kLedActiveLow ? 1 : 0);
+#endif
+}
+
+void ledRx(bool on) {
+#if CONFIG_EBUS_V5_LED_RX_GPIO >= 0
+  gpio_set_level(static_cast<gpio_num_t>(CONFIG_EBUS_V5_LED_RX_GPIO),
+                 on != kLedActiveLow);
+#else
+  (void)on;
+#endif
+}
+
+
 StaticQueue_t s_queue_buf;
 uint8_t s_queue_storage[kQueueLen * sizeof(glue::Event)];
 QueueHandle_t s_events = nullptr;
@@ -75,6 +107,7 @@ void onProtocol(const ebus::ProtocolInfo& info) {
 }
 
 void onTrace(const ebus::BusEventInfo& info) {
+  if (!glue::isSyn(info.byte)) s_rx_activity.store(true, std::memory_order_relaxed);
   // Horodatage de reception (horloge de la bibliotheque = esp_timer, meme
   // domaine que nowMs()), pas celui du traitement : un SYN reste en file
   // sous charge ne doit pas paraitre recent (revue Codex).
@@ -179,6 +212,7 @@ extern "C" void app_main() {
 #else
   ESP_LOGW(TAG, "ebus-v5-fw E1, variante normale : bus NON demarre");
 #endif
+  ledInit();
   static StaticSemaphore_t mtx_buf;
   s_shared.mtx = xSemaphoreCreateMutexStatic(&mtx_buf);
 
@@ -351,6 +385,8 @@ extern "C" void app_main() {
                syn && now > syn ? now - syn : 0);
       last_stats = now;
     }
+
+    ledRx(s_rx_activity.exchange(false, std::memory_order_relaxed));
 
     esp_task_wdt_reset();
     vTaskDelay(pdMS_TO_TICKS(100));

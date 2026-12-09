@@ -31,6 +31,17 @@ choice EBUS_V5_RX_POLARITY
         bool "inversee"
 endchoice
 
+config EBUS_V5_LED_RX_GPIO
+    int "LED verte : reception eBUS (-1 : aucune)"
+    default 20
+    help
+        IO20 sur le v5 (LED verte). L'UART0, qui partage IO20/IO21, n'est
+        pas utilisee (console sur l'USB natif).
+
+config EBUS_V5_LED_ACTIVE_LOW
+    bool "LED allumee a l'etat bas"
+    default n
+
 config EBUS_V5_TX_GPIO
     int "Broche eBUS TX (inutilisee en LISTEN_ONLY)"
     default 10
