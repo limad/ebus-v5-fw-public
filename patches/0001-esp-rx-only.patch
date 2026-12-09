@@ -1,0 +1,109 @@
+diff --git a/src/ebus/platform/esp/bus_esp.cpp b/src/ebus/platform/esp/bus_esp.cpp
+index 48ca000..d17cef5 100644
+--- a/src/ebus/platform/esp/bus_esp.cpp
++++ b/src/ebus/platform/esp/bus_esp.cpp
+@@ -20,8 +20,33 @@
+ #include "platform/system.hpp"
+ #include "utils/logger.hpp"
+ 
++// EBUS_ESP_RX_ONLY=1 (listen-only build): the UART TX signal is never routed
++// to a pin, the SYN generator stays off and no byte is ever written to the TX
++// FIFO. Every TX FIFO write goes through txFifoWrite() below; the poison
++// pragma turns any other direct write in this file into a compile error.
++#ifndef EBUS_ESP_RX_ONLY
++#define EBUS_ESP_RX_ONLY 0
++#endif
++
+ namespace ebus::detail::platform {
+ 
++namespace {
++[[gnu::always_inline]] inline void txFifoWrite(uart_dev_t* hw,
++                                               const uint8_t* byte) {
++#if EBUS_ESP_RX_ONLY
++  (void)hw;
++  (void)byte;
++#else
++  uart_ll_write_txfifo(hw, byte, 1);
++#endif
++}
++}  // namespace
++
++#if EBUS_ESP_RX_ONLY
++#pragma GCC poison uart_ll_write_txfifo uart_write_bytes uart_tx_chars
++#pragma GCC poison uart_write_bytes_with_break
++#endif
++
+ namespace {
+ // The IRAM ISRs must read the arbitration timer while the flash cache may be
+ // off (GPIO edges during NVS/flash operations), where gptimer_get_raw_count
+@@ -44,6 +69,9 @@ BusEsp::BusEsp(const BusConfig& config, const RuntimeConfig& runtime,
+       uart_port_num_(static_cast<uart_port_t>(config.uart_port)),
+       rx_pin_(config.rx_pin),
+       tx_pin_(config.tx_pin) {
++#if EBUS_ESP_RX_ONLY
++  runtime_.bus.syn_gen = false;
++#endif
+   // Initialize postponement timer
+   esp_timer_create_args_t postpone_args = {};
+   postpone_args.callback = &BusEsp::s_onSynPostpone;
+@@ -152,6 +180,9 @@ void BusEsp::setRuntimeConfig(const RuntimeConfig& runtime) {
+   portENTER_CRITICAL(&timer_mux_);
+   was_enabled = runtime_.bus.syn_gen;
+   runtime_ = runtime;
++#if EBUS_ESP_RX_ONLY
++  runtime_.bus.syn_gen = false;
++#endif
+ 
+   // Validate window inside the critical section
+   if (runtime_.bus.window_us < BusLimits::window_min_us ||
+@@ -162,7 +193,7 @@ void BusEsp::setRuntimeConfig(const RuntimeConfig& runtime) {
+   syn_unique_us_ = unique_us;
+   portEXIT_CRITICAL(&timer_mux_);
+ 
+-  syn_running_.store(runtime_.bus.syn_gen);
++  syn_running_.store(runtime_.bus.syn_gen);  // false when EBUS_ESP_RX_ONLY
+   if (runtime_.bus.syn_gen) {
+     gptimer_alarm_config_t alarm_config = {};
+     alarm_config.alarm_count = syn_unique_us_;
+@@ -211,7 +242,7 @@ void BusEsp::writeByte(const uint8_t byte) {
+     // RX may report an echo halfway through the previous stop bit. Allow
+     // one verified successor in the empty FIFO; hardware finishes the stop
+     // bit before launching it. Arbitration, in contrast, requires TX idle.
+-    uart_ll_write_txfifo(hw, &byte, 1);
++    txFifoWrite(hw, &byte);
+     last_activity_micros_ = esp_timer_get_time();
+   } else {
+     start_bit_flag_ = true;
+@@ -325,8 +356,14 @@ void BusEsp::configureUart() {
+   ESP_ERROR_CHECK(err);
+   ESP_ERROR_CHECK(uart_param_config(uart_port_num_, &uart_config));
+ 
++#if EBUS_ESP_RX_ONLY
++  // RX only: the TX signal is not routed, tx_pin_ is never configured.
++  ESP_ERROR_CHECK(uart_set_pin(uart_port_num_, UART_PIN_NO_CHANGE, rx_pin_,
++                               UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
++#else
+   ESP_ERROR_CHECK(uart_set_pin(uart_port_num_, tx_pin_, rx_pin_,
+                                UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
++#endif
+   ESP_ERROR_CHECK(uart_set_rx_full_threshold(uart_port_num_, 1));
+   ESP_ERROR_CHECK(uart_set_rx_timeout(uart_port_num_, 1));
+ }
+@@ -745,7 +782,7 @@ bool IRAM_ATTR BusEsp::onBusIsrTimer() {
+       uxQueueMessagesWaitingFromISR(uart_event_queue_) == 0) {
+     // UART ISR may already have drained new input out of the hardware FIFO.
+     // Its queued event must also veto TX while the bus task is still busy.
+-    uart_ll_write_txfifo(hw, &qq_address_, 1);
++    txFifoWrite(hw, &qq_address_);
+     last_qq_write_us_ = esp_timer_get_time();
+     last_activity_micros_ = last_qq_write_us_;
+     micros_last_window_ = now - armed_syn_.start_us;
+@@ -804,7 +841,7 @@ bool IRAM_ATTR BusEsp::onSynGenTimer() {
+   syn_notification_pending_ = true;
+   last_activity_micros_ = now;
+   uint8_t syn = Symbols::syn;
+-  uart_ll_write_txfifo(hw, &syn, 1);
++  txFifoWrite(hw, &syn);
+   portEXIT_CRITICAL_ISR(&timer_mux_);
+   return false;
+ }

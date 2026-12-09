@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+menu "ebus-v5-fw"
+
+config EBUS_V5_LISTEN_ONLY
+    bool "LISTEN_ONLY : reception seule (IO10 jamais configure)"
+    default y
+    help
+        Le signal TX de l'UART n'est route sur aucune broche, le generateur
+        de SYN reste coupe et aucun octet n'est ecrit dans la FIFO TX
+        (patches/0001-esp-rx-only.patch). Les appels d'emission de la
+        bibliotheque sont refuses a la compilation.
+
+config EBUS_V5_RX_GPIO
+    int "Broche eBUS RX"
+    default 7
+
+config EBUS_V5_TX_GPIO
+    int "Broche eBUS TX (inutilisee en LISTEN_ONLY)"
+    default 10
+
+endmenu

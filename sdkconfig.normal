@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Variante normale : compile le chemin d'emission. En E0, le bus n'est pas
+# demarre (aucune emission possible) ; voir main/app_main.cpp.
+CONFIG_EBUS_V5_LISTEN_ONLY=n

@@ -1,0 +1,4 @@
+# fixture : en-tete et inclusions de 08.bai.csv (box)
+[PROD='0010021901']!include,bai.0010021901.inc,,,
+!include,local.bai.inc,,,
+!include,local.Ordres.inc,,,
