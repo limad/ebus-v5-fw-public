@@ -153,3 +153,15 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
 - La revue Gemini se trompait sur le contrat de la vue maitre des erreurs
   (echappee selon elle, logique en realite) : verifier les revues par des tests.
 - 79/79 tests hote ; les deux variantes compilent et sont signees.
+
+## E1, partie 6 : sur le bus — 2026-12-10 00:17
+
+- Flashage USB e86a5ec-lo (NVS gardee), jeton OTA pose, mise a jour reseau
+  verifiee : refus (jeton, variante emettrice, image non signee) puis
+  installation sur ota_1 validee apres 60 s. Retour arriere non provoque.
+- A la chaudiere : **ligne RX inversee confirmee** (IO7 bas 708 pour mille au
+  demarrage, 90 % ensuite). Detection automatique correcte ; le v5 voit le bus
+  (signal, B510 du MiGo acquittes, B511/B503 du MiGo, lectures de la box),
+  0 erreur, 0 perte, aucune ligne d'erreur cote box.
+- Pile libre au plus bas de la tache ebus_bus : 980 octets sur 2048 (a suivre).
+- Comparaison 24 h lancee : `runs/e1-20261210-0018/` (hors depot).
