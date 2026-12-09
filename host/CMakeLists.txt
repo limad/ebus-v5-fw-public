@@ -64,3 +64,18 @@ set_tests_properties(listen_only_refuse_enqueue PROPERTIES WILL_FAIL TRUE)
 add_executable(listen_only_control "${ROOT}/test/listen_only_negative.cpp")
 target_compile_definitions(listen_only_control PRIVATE NO_GUARD)
 target_link_libraries(listen_only_control PRIVATE bus_glue)
+
+# Niveau 1 : codec des champs eBUS, verifie contre les vecteurs d'ebusd 26.1.
+add_subdirectory("${ROOT}/components/codec" codec)
+add_executable(test_codec "${ROOT}/test/test_codec.cpp")
+target_link_libraries(test_codec PRIVATE codec Catch2::Catch2WithMain)
+target_compile_options(test_codec PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_codec PRIVATE VECTORS_DIR="${ROOT}/test/vectors")
+catch_discover_tests(test_codec)
+
+# Outil de la box : compilation des definitions ebusd en paquet.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME ebusd2bundle
+           COMMAND "${Python3_EXECUTABLE}" -I "${ROOT}/tools/test_ebusd2bundle.py")
+endif()

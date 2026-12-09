@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: Tests sur PC
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Outils
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
+      - name: Correctifs yuhu-/ebus
+        run: tools/apply_patches.sh
+      - name: Configurer
+        run: cmake -S host -B build-host -G Ninja
+      - name: Compiler
+        run: cmake --build build-host
+      - name: Tests C++
+        run: ctest --test-dir build-host -j"$(nproc)" --timeout 60 --output-on-failure
+      - name: Tests de ebusd2bundle.py
+        run: python3 -I tools/test_ebusd2bundle.py
+
+  firmware:
+    name: Firmware esp32c3 (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [listen_only, normal]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Compiler dans espressif/idf:v6.1
+        run: tools/build_fw.sh ${{ matrix.variant }} | tee build.log
+      - name: Taille du binaire et memoire statique
+        run: |
+          {
+            echo "### ${{ matrix.variant }}"
+            echo '```'
+            grep -E "Total image size|^│ (Flash Code|Flash Data|DRAM|IRAM|    \.bss|    \.data)" build.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.variant }}
+          path: |
+            build-${{ matrix.variant }}/ebus-v5-fw.bin
+            build-${{ matrix.variant }}/ebus-v5-fw.elf
+            build-${{ matrix.variant }}/ebus-v5-fw.map
+            build-${{ matrix.variant }}/bootloader/bootloader.bin
+            build-${{ matrix.variant }}/partition_table/partition-table.bin
+            build-${{ matrix.variant }}/flasher_args.json
+          retention-days: 30

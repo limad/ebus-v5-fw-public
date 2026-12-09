@@ -1,0 +1,24 @@
+version: ebusd 26.1.26.1
+device: ADAPTATEUR, TCP, enhanced, firmware 1.1[6b09].1[6b09]
+access: *
+signal: acquired
+symbol rate: 24
+max symbol rate: 121
+min arbitration micros: 0
+max arbitration micros: 67
+min symbol latency: 6
+max symbol latency: 87
+scan: finished
+reconnects: 0
+masters: 3
+messages: 458
+conditional: 0
+poll: 3
+update: 18
+address 03: master #11
+address 08: slave #11, scanned "MF=Vaillant;ID=BAI00;SW=0609;HW=3302", loaded "vaillant/bai.0010021901.inc" ([id_hw=3302]), "vaillant/08.bai.csv"
+address 10: master #2
+address 15: slave #2, scanned "MF=Vaillant;ID=SCC00;SW=0600;HW=3903", loaded "vaillant/15.scc.csv"
+address 31: master #8, ebusd
+address 36: slave #8, ebusd
+

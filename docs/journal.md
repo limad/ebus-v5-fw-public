@@ -27,4 +27,26 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
 - `test_rescue` : 33 cas, 390 assertions (encodeur, politique, detection, CRC
   compare a `ebus::Sequence::calculateCRC` sur 256 valeurs, automate).
 - `test_hostile` : 9 cas sur le bus virtuel de yuhu-/ebus.
-- Taille du niveau 0 : voir `wc -l components/rescue/src/*.cpp components/rescue/include/rescue/*.hpp`.
+- Taille du niveau 0 : 624 lignes (sources + en-tetes, commentaires compris), un peu
+  au-dessus de la cible de 600.
+- Pile du chemin execute dans la tache bus (`glue::fromProtocolInfo`) : 16 + 96 octets
+  (`-fstack-usage`, x86-64), loin des 2 Ko de la tache bus.
+
+## Jalon 3 : codec, outils de la box, CI — 2026-12-09
+
+- `tools/gen_vectors.sh` lance sur la box (ebusd 26.1) : 93 decodages, 42 encodages,
+  403 trames reelles -> `test/vectors/ebusd.json` (vecteurs definitifs, pas provisoires).
+  Les vecteurs SetMode de la conception sont retrouves (`006478ff00000000`,
+  `007b6eff00060000`).
+- Codec (`components/codec`, 1 277 lignes hors CMake) : les 135 vecteurs passent, 14 cas de test,
+  323 assertions, aucune allocation dans decode/encode (compteur d'`operator new`).
+  Comparaison aleatoire hors depot avec `ebusctl` (ASan/UBSan) : 1 460/1 477 identiques,
+  les 17 autres sont des valeurs vides qu'ebusctl ne sait pas recevoir.
+  Compile pour esp32c3 (`libcodec.a`), pas encore lie a `main`.
+- `tools/ebusd2bundle.py` sur le vrai dump : 578 messages dans les fichiers charges,
+  **436 uniques** (142 doublons exacts), **44 870 octets**, conditions de scan
+  evaluees (0 non resolue). L'estimation « ~573 » de la conception comptait les
+  doublons. `ebusctl info` annonce 458 messages charges (dont scan et internes).
+  15 tests unitaires OK sur l'extrait reel (`test/data/`).
+- `ctest --test-dir build-host` : 58/58 (dont `ebusd2bundle`).
+- CI GitHub Actions ecrite (`.github/workflows/ci.yml`) ; premier passage : voir la PR.
