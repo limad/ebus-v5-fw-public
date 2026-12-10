@@ -270,6 +270,11 @@ void writeMessage(observe::JsonOut& j, uint16_t idx, bool detail, uint64_t now) 
     hexStr(snd, e.m, e.mlen);
     hexStr(rcv, e.s, e.slen);
     j.key("snd").str(snd).key("rcv").str(rcv);
+    // Noms en double (ex. 5 champs « error ») : cles numerotees, comme ebusd.
+    bool dup = false;
+    for (uint8_t a = 0; a < n && !dup; ++a)
+      for (uint8_t b = a + 1; b < n && !dup; ++b)
+        dup = names[a][0] && std::strcmp(names[a], names[b]) == 0;
     j.key("fields").open('{');
     // Decodage champ par champ, liste de valeurs rechargee pour chacun.
     for (uint8_t k = 0; k < n; ++k) {
@@ -286,7 +291,7 @@ void writeMessage(observe::JsonOut& j, uint16_t idx, bool detail, uint64_t now) 
       fields[k].values = nullptr;
       fields[k].value_count = 0;
       char key[56];
-      if (names[k][0]) snprintf(key, sizeof key, "%s", names[k]);
+      if (names[k][0] && !dup) snprintf(key, sizeof key, "%s", names[k]);
       else snprintf(key, sizeof key, "%u", static_cast<unsigned>(k));
       j.key(key);
       if (r == codec::Result::Ok || r == codec::Result::Empty) putValue(j, out[k]);
