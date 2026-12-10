@@ -395,7 +395,11 @@ esp_err_t getFavicon(httpd_req_t* req) {
 
 void httpStart() {
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-  cfg.max_open_sockets = 3;
+  // jeebusd envoie ses lectures par lots de 10 en parallele : 5 sessions
+  // et une file d'attente de 10 connexions (lwIP : 10 sockets en tout,
+  // dont 3 pour le serveur et 1 pour l'envoi vers Jeedom).
+  cfg.max_open_sockets = 5;
+  cfg.backlog_conn = 10;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 6144;
   cfg.max_uri_handlers = 32;

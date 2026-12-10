@@ -39,7 +39,7 @@ bool httpAuthorized(httpd_req_t* req);  // ota.cpp
 namespace {
 
 constexpr const char* TAG = "push";
-constexpr size_t kBatch = 6144;     // corps d'un POST
+constexpr size_t kBatch = 4096;     // corps d'un POST
 constexpr size_t kMsgMax = 1024;    // un message encode
 constexpr uint32_t kBackoffMin = 10, kBackoffMax = 300;
 

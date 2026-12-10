@@ -171,14 +171,32 @@ function pageMaintenance(){
   clearInterval(timer);
   const m=$("#main");
   m.innerHTML=`<div class="grid">
-  <div class="card"><h3>Jeton</h3><p><small>Exigé pour la mise à jour, le redémarrage et le chargement des définitions. Gardé seulement dans cet onglet.</small></p>
+  <div class="card"><h3>Jeton</h3><p><small>Exigé pour la mise à jour, le redémarrage, le chargement des définitions et l’envoi vers Jeedom. Gardé seulement dans cet onglet.</small></p>
   <div class="bar"><input type="password" id="tk" placeholder="jeton" autocomplete="off" size="30"><button id="tks">Retenir</button><button id="tkc">Oublier</button></div><div id="tkm" class="mute"></div></div>
   <div class="card"><h3>Mise à jour du firmware</h3><p><small>Image signée <code>ebus-v5-fw-signed.bin</code>. Après redémarrage, elle reste à l’essai et n’est validée qu’après 60 s de bon fonctionnement ; sinon le v5 revient tout seul à l’ancienne.</small></p>
   <div class="bar"><input type="file" id="fw" accept=".bin"></div><div id="fwi" class="mute"></div>
   <div class="bar"><button class="pri" id="up" disabled>Installer</button></div><progress id="pg" value="0" max="1" hidden></progress><div id="upm" class="msg"></div></div>
+  <div class="card"><h3>Envoi vers Jeedom</h3><p><small>Le v5 envoie les messages reconnus qui ont changé, puis tous les messages du filtre à intervalle régulier. URL : <code>http://&lt;jeedom&gt;/plugins/jeebusd/core/php/ebusd_callback.php?apikey=&lt;clé API du plugin jeebusd&gt;</code>. La clé n’est jamais réaffichée. Jeton exigé.</small></p>
+  <div id="pss" class="mute">…</div>
+  <div class="kv" style="margin-top:8px"><span>URL</span><span><input id="pu" size="34" placeholder="inchangée" autocomplete="off"></span>
+  <span>Filtre</span><span><input id="pf" size="20" title="motifs séparés par des virgules, * autorisé, sur nom ou circuit.nom"></span>
+  <span>Changements toutes les (s)</span><span><input id="pg2" type="number" min="1" max="3600" style="width:6em"></span>
+  <span>Tout toutes les (s)</span><span><input id="pfl" type="number" min="10" max="65535" style="width:6em"></span>
+  <span>Actif</span><span><input id="pe" type="checkbox"></span></div>
+  <div class="bar" style="margin-top:8px"><button class="pri" id="psv">Enregistrer</button><button id="pnw">Envoyer maintenant</button></div><div id="psm" class="msg"></div></div>
   <div class="card"><h3>Redémarrage</h3><p><small>Le bus n’est pas perturbé : le v5 ne fait qu’écouter.</small></p><button class="dan" id="rb">Redémarrer le v5</button><div id="rbm" class="msg"></div></div>
   </div>`;
   const tkm=()=>{$("#tkm").textContent=tok()?"jeton retenu pour cet onglet":"aucun jeton retenu"};tkm();
+  const PSE={token:"jeton refusé",url:"URL refusée (http:// seulement)",filter:"filtre trop long",gap:"intervalle des changements : 1 à 3600 s",full:"intervalle complet : 10 à 65535 s",nvs:"enregistrement impossible"};
+  const pshow=(p,init)=>{const ok=p.last_ok_s!=null;
+    $("#pss").innerHTML=(p.enabled?(p.consecutive?`<span class="err">● en échec</span> (${esc(p.last_err)}, ${p.consecutive} de suite)`:ok?`<span class="ok">● actif</span>, dernier envoi il y a ${dur(p.last_ok_s)}`:'<span class="warn">● actif, aucun envoi encore</span>'):'<span class="mute">● inactif</span>')
+      +`<br><small>${esc(p.url||"aucune URL")} · ${p.posts} envois, ${p.messages} messages, ${p.failures} échecs · dernier : ${p.last_bytes} o en ${p.last_ms} ms, décodage ${(p.build_us/1000).toFixed(1)} ms</small>`;
+    if(init){$("#pf").value=p.filter;$("#pg2").value=p.gap;$("#pfl").value=p.full;$("#pe").checked=p.enabled}};
+  const pload=async init=>{try{pshow(await api("/push"),init)}catch(e){$("#pss").textContent="injoignable"}};pload(true);timer=setInterval(()=>pload(false),5000);
+  const pcall=async(path,method,body)=>api(path,{method,headers:{"Authorization":"Bearer "+tok(),"Content-Type":"application/json"},body:JSON.stringify(body||{})});
+  $("#psv").onclick=async()=>{const b={filter:$("#pf").value.trim(),gap:+$("#pg2").value,full:+$("#pfl").value,enabled:$("#pe").checked};const u=$("#pu").value.trim();if(u)b.url=u;
+    try{pshow(await pcall("/push","PUT",b),true);$("#pu").value="";$("#psm").innerHTML='<span class="ok">enregistré</span>'}catch(e){$("#psm").innerHTML=`<span class="err">refusé : ${esc(PSE[e.code]||e.message)}</span>`}};
+  $("#pnw").onclick=async()=>{try{await pcall("/push/now","POST");$("#psm").innerHTML='<span class="ok">envoi demandé</span>';setTimeout(()=>pload(false),2500)}catch(e){$("#psm").innerHTML=`<span class="err">refusé : ${esc(PSE[e.code]||e.message)}</span>`}};
   $("#tks").onclick=()=>{sessionStorage.setItem("tok",$("#tk").value.trim());$("#tk").value="";tkm()};
   $("#tkc").onclick=()=>{sessionStorage.removeItem("tok");tkm()};
   let file=null;

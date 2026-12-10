@@ -708,7 +708,9 @@ void defsInit() {
 void defsObserve(const uint8_t* master, size_t mlen, const uint8_t* slave,
                  size_t slen, uint64_t now) {
   if (s_mtx == nullptr) return;
-  Guard g(0);  // jamais d'attente dans la boucle du bus
+  // Attente bornee : le verrou n'est tenu que le temps de decoder un message
+  // (~1 ms) ; les evenements du bus attendent dans leur file entre-temps.
+  Guard g(pdMS_TO_TICKS(20));
   if (!g.ok) {
     ++s_skipped;
     return;
