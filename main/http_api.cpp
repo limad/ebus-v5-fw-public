@@ -33,6 +33,7 @@ namespace app {
 void otaRegister(httpd_handle_t server);   // ota.cpp
 void defsRegister(httpd_handle_t server);  // defs_store.cpp
 void pushRegister(httpd_handle_t server);  // push.cpp
+void trafficRegister(httpd_handle_t server);  // traffic.cpp
 namespace {
 
 constexpr const char* TAG = "http";
@@ -464,6 +465,7 @@ void httpStart() {
   otaRegister(server);
   defsRegister(server);
   pushRegister(server);
+  trafficRegister(server);
   ESP_LOGI(TAG, "Interface web et API sur le port %d (mise à jour et redémarrage protégés par jeton)",
            cfg.server_port);
 }

@@ -338,6 +338,7 @@ extern "C" void app_main() {
   // GPIO elle-meme.
   app::netStart();
   app::defsInit();
+  app::trafficInit();
   app::httpStart();
   app::pushStart();
   app::consoleStart();
@@ -374,6 +375,9 @@ extern "C" void app_main() {
         if (ev.observed) {
           ++s_shared.telegrams;
           s_shared.seen.record(ev.master, ev.len, ev.slave, ev.slave_len, now);
+          s_shared.traffic.record(ev.master, ev.len, false, now, app::epochS(now));
+        } else if (ev.counts_as_error && ev.len >= 4) {
+          s_shared.traffic.record(ev.master, ev.len, true, now, app::epochS(now));
         }
       }
       // Hors du verrou de l'etat partage : le cache a le sien.
@@ -395,6 +399,7 @@ extern "C" void app_main() {
       if (ev.counts_as_error) ++errors;
       logDetection(glue::apply(ev, rescue, kOwn, now), now);
     }
+    app::trafficTick(now);
     // Pertes dans les files de la bibliotheque (evincees sans rappel) :
     // relevees chaque seconde dans ses metriques, meme effet qu'une perte
     // dans notre file.

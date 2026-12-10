@@ -11,6 +11,7 @@
 #include "freertos/semphr.h"
 
 #include "observe/seen.hpp"
+#include "observe/traffic.hpp"
 #include "rescue/automaton.hpp"
 
 namespace ebus {
@@ -37,6 +38,7 @@ inline constexpr size_t kErrRecs = 8;
 struct Shared {
   SemaphoreHandle_t mtx = nullptr;
   observe::SeenTable seen;
+  observe::TrafficStats traffic;  // mesures M4/M5 (traffic.cpp)
   uint32_t telegrams = 0;  // telegrammes complets observes
   uint32_t errors = 0;     // erreurs de niveau error
   uint32_t perr[kPerrSlots] = {};  // par ebus::ProtocolError
@@ -106,6 +108,11 @@ bool defsPushNext(observe::JsonOut& j, size_t& cursor, uint32_t since, bool full
 // push.cpp : envoi periodique et sur changement vers Jeedom (ou autre URL)
 void pushStart();
 void pushStatus(observe::JsonOut& j);
+
+// traffic.cpp : mesures M4/M5 (maitres, periodes, trous), gardees en NVS
+void trafficInit();                 // apres l'ouverture de la NVS
+void trafficTick(uint64_t now_ms);  // a chaque tour de la boucle principale
+uint32_t epochS(uint64_t now_ms);   // heure reelle (s), 0 si inconnue
 
 // ota.cpp
 void otaInit();
