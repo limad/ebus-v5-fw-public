@@ -226,28 +226,56 @@ codec::Value s_dec[defs::kMaxFields];
 bool s_valid[defs::kMaxFields];
 bool s_ign[defs::kMaxFields];
 
+// Listes de valeurs de tous les champs du message, cote a cote : un seul
+// decodage par message (au lieu d'un par champ, cout en n^2).
+constexpr size_t kPool = 512;
+codec::ValueName s_pool[kPool];
+bool s_split = false;  // listes trop longues pour le pool : un champ a la fois
+
 uint8_t loadFields(const defs::MsgView& m) {
   const uint8_t n = m.field_count < defs::kMaxFields ? m.field_count : defs::kMaxFields;
+  size_t used = 0;
+  s_split = false;
   for (uint8_t k = 0; k < n; ++k) {
     defs::FieldView fv;
     if (!s_bundle.field(m, k, fv, s_vals, defs::kMaxValues)) return k;
     s_fields[k] = fv.field;
-    s_fields[k].values = nullptr;  // s_vals est reutilise : listes relues au decodage
-    s_fields[k].value_count = 0;
     s_names[k] = fv.name;
     s_ign[k] = fv.field.type == codec::Type::IGN;
+    const uint8_t nv = fv.field.value_count;
+    if (nv && !s_split && used + nv <= kPool) {
+      std::memcpy(s_pool + used, s_vals, nv * sizeof s_vals[0]);
+      s_fields[k].values = s_pool + used;
+      used += nv;
+    } else {
+      if (nv) s_split = true;
+      s_fields[k].values = nullptr;
+      s_fields[k].value_count = 0;
+    }
   }
   return n;
 }
 
 void decodeAll(const defs::MsgView& m, uint8_t n, const defs::CacheEntry& e) {
+  if (!s_split) {
+    // Un decodage par cote (maitre, esclave) ; un echec invalide ce cote.
+    const codec::Result rm = codec::decode(s_fields, n, true, e.m, e.mlen, s_dec);
+    static codec::Value slave[defs::kMaxFields];
+    const codec::Result rs = codec::decode(s_fields, n, false, e.s, e.slen, slave);
+    for (uint8_t k = 0; k < n; ++k) {
+      const bool master = s_fields[k].master;
+      const codec::Result r = master ? rm : rs;
+      if (!master) s_dec[k] = slave[k];
+      s_valid[k] = !s_ign[k] && (r == codec::Result::Ok || r == codec::Result::Empty);
+    }
+    return;
+  }
+  // Repli : listes rechargees champ par champ.
   for (uint8_t k = 0; k < n; ++k) {
     s_valid[k] = false;
     if (s_ign[k]) continue;
     defs::FieldView fv;
     if (!s_bundle.field(m, k, fv, s_vals, defs::kMaxValues)) continue;
-    // decode() parcourt tous les champs pour placer celui-ci : liste de
-    // valeurs du seul champ k.
     const bool master = fv.field.master;
     s_fields[k] = fv.field;
     const codec::Result r = codec::decode(s_fields, n, master, master ? e.m : e.s,
