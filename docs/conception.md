@@ -284,7 +284,7 @@ Une capacité d'émission par étape. Chaque étape a un critère de passage mes
 | plus tard | MQTT, découverte Home Assistant, pages web, pont « enhanced » pour un ebusd distant (la bibliothèque le permet déjà) | — | — |
 
 **E5 sans banc (choix du 2026-12-10)** : pas de résistance ni d'analyseur pour E3-E4. À la place :
-1. polarité de TX lue sur le firmware d'origine, v5 en USB à la box : sauvegarde complète de la flash, firmware d'origine, ligne « UART … TX=10(inv) » de sa console (`tools/flash_v5.sh bootlog`), puis notre flash restaurée telle quelle (NVS et mesures M4/M5 comprises) ;
+1. polarité de TX trouvée par la sonde elle-même : schéma du v5 non publié (adapter.ebusd.eu/v5 ne donne que IO7 = RX, IO10 = TX, et « la polarité des fils ne compte pas »). On essaie d'abord « inversé » (comme le RX, et comme le `TX=10(inv)` du firmware officiel sur C3, ebusd-esp32#49) ; si la sonde passe en défaut, on lève le défaut et on essaie « normal ». Le passage par le firmware d'origine n'est plus nécessaire (`tools/flash_v5.sh bootlog` reste disponible) ;
 2. **sonde gardée** sur le vrai bus, en ta présence : TX routé juste après un SYN, ligne surveillée 6 ms, relâché et verrouillé en défaut si elle reste dominante plus de 4,5 ms. Dans le pire cas (polarité fausse), le bus est tenu bas au plus ~5 ms une seule fois, ce qui abîme au plus un télégramme, que son émetteur répète ;
 3. pendant l'émission, surveillance de la ligne toutes les 1 ms (défaut au-delà de 15 ms dominante) ;
 4. `07 04` vers 08, puis quelques lectures `B5 09 0D`, puis 24 h à faible cadence en comptant les erreurs vues par la box.

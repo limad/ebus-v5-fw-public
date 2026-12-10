@@ -266,4 +266,5 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
 - **Installation** : par l'USB seulement (`tools/flash_v5.sh update normal`), la mise à jour réseau refusant une image qui émet depuis l'écoute seule. Après la fin d'E1 (2026-12-11 ~09:20), en ta présence.
 - **Vérifié** : les deux variantes compilent ; l'image écoute seule ne contient aucune route d'émission ; tests PC des règles de garde.
 - **Pas encore vérifié** : rien sur le matériel (polarité de TX, sonde, première lecture).
+- **Polarité** : trouvée par la sonde (« inversé » d'abord, puis « normal » si défaut), sans passer par le firmware d'origine. Pire cas : le bus tenu bas ~5 ms une fois.
 
