@@ -477,7 +477,7 @@ extern "C" void app_main() {
       last_stats = now;
       checkPilots(now);
     }
-    if (!time_logged && app::timeSynced()) {
+    if (!time_logged && app::ntpSynced()) {
       time_logged = true;
       time_t t = time(nullptr);
       struct tm lt;

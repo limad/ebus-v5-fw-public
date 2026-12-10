@@ -29,6 +29,10 @@ constexpr const char* kHostname = "ebus-v5";
 esp_netif_t* s_sta = nullptr;
 std::atomic<bool> s_connected{false};
 std::atomic<bool> s_have_creds{false};
+std::atomic<bool> s_ntp_ok{false};
+
+// Rappel du client NTP (tache lwip, pile courte) : un drapeau, pas de journal.
+void onTimeSync(struct timeval*) { s_ntp_ok.store(true); }
 std::atomic<uint32_t> s_disconnects{0};
 esp_timer_handle_t s_retry = nullptr;
 uint32_t s_retry_ms = 0;  // tache des evenements seulement
@@ -88,6 +92,7 @@ void onEvent(void*, esp_event_base_t base, int32_t id, void* data) {
     if (!sntp_started) {
       // Heure reelle pour dater le journal (et plus tard le push).
       esp_sntp_config_t c = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+      c.sync_cb = &onTimeSync;
       sntp_started = esp_netif_sntp_init(&c) == ESP_OK;
       if (!sntp_started) ESP_LOGW(TAG, "client NTP non démarré : journal daté en temps depuis le démarrage");
     }
@@ -186,6 +191,8 @@ int cmdReboot(int, char**) {
 }  // namespace
 
 bool wifiConnected() { return s_connected; }
+
+bool ntpSynced() { return s_ntp_ok.load(); }
 
 void netStart() {
   esp_err_t err = nvs_flash_init();

@@ -64,6 +64,7 @@ void netStart();
 void consoleStart();
 void httpStart();
 bool wifiConnected();
+bool ntpSynced();  // heure obtenue par NTP depuis ce demarrage
 
 // applog.cpp : journal interne (anneau RAM + copie RTC)
 void logInit();                      // tout premier appel d'app_main
