@@ -10,6 +10,7 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_netif_sntp.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -53,7 +54,7 @@ void applyCreds() {
   wifi_config_t cfg = {};
   s_have_creds = loadCreds(cfg);
   if (!s_have_creds) {
-    ESP_LOGW(TAG, "aucun identifiant Wi-Fi : console USB, `wifi set SSID MDP`");
+    ESP_LOGW(TAG, "Aucun identifiant Wi-Fi enregistré : à saisir par la console USB (wifi set SSID MOTDEPASSE)");
     return;
   }
   cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
@@ -62,7 +63,7 @@ void applyCreds() {
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
   esp_wifi_connect();
   // %.32s : le champ ssid n'a pas de terminateur quand le SSID fait 32 octets
-  ESP_LOGI(TAG, "connexion a \"%.32s\"", reinterpret_cast<char*>(cfg.sta.ssid));
+  ESP_LOGI(TAG, "Connexion au Wi-Fi « %.32s »", reinterpret_cast<char*>(cfg.sta.ssid));
 }
 
 void onEvent(void*, esp_event_base_t base, int32_t id, void* data) {
@@ -82,7 +83,14 @@ void onEvent(void*, esp_event_base_t base, int32_t id, void* data) {
     const auto* ev = static_cast<ip_event_got_ip_t*>(data);
     s_connected = true;
     s_retry_ms = 0;
-    ESP_LOGI(TAG, "IP " IPSTR, IP2STR(&ev->ip_info.ip));
+    ESP_LOGI(TAG, "Wi-Fi connecté, adresse IP " IPSTR, IP2STR(&ev->ip_info.ip));
+    static bool sntp_started = false;
+    if (!sntp_started) {
+      // Heure reelle pour dater le journal (et plus tard le push).
+      esp_sntp_config_t c = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+      sntp_started = esp_netif_sntp_init(&c) == ESP_OK;
+      if (!sntp_started) ESP_LOGW(TAG, "client NTP non démarré : journal daté en temps depuis le démarrage");
+    }
   }
 }
 
@@ -189,6 +197,10 @@ void netStart() {
     err = nvs_flash_init();
   }
   ESP_ERROR_CHECK(err);
+  logLoadLevel();
+  // Heure de Paris pour les dates affichees ; le journal garde l'heure UTC.
+  setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);
+  tzset();
   ESP_ERROR_CHECK(esp_netif_init());
   ESP_ERROR_CHECK(esp_event_loop_create_default());
   s_sta = esp_netif_create_default_wifi_sta();
@@ -208,7 +220,7 @@ void netStart() {
   ESP_ERROR_CHECK(esp_wifi_start());
   // Pas d'economie d'energie : latence des interruptions UART stable.
   if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK)
-    ESP_LOGW(TAG, "economie d'energie Wi-Fi non coupee : latence possible");
+    ESP_LOGW(TAG, "Économie d'énergie Wi-Fi non désactivée : la latence réseau peut varier");
 }
 
 void consoleStart() {

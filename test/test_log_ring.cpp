@@ -103,3 +103,33 @@ TEST_CASE("decoupage d'une ligne ESP-IDF") {
   REQUIRE_FALSE(observe::parseEspLine("I () x: y", l));
   REQUIRE_FALSE(observe::parseEspLine(nullptr, l));
 }
+
+TEST_CASE("anneau : effacement sans renumerotation") {
+  auto r = std::make_unique<LogRing>();
+  for (int i = 0; i < 5; ++i) pushStr(*r, 0, 'I', "t", "m");
+  r->clear();
+  LogEntry e{};
+  REQUIRE(r->first() == 5);
+  REQUIRE(r->next() == 5);
+  REQUIRE_FALSE(r->get(4, e));
+  REQUIRE(pushStr(*r, 0, 'I', "t", "apres") == 5);
+  REQUIRE(r->get(5, e));
+  for (uint32_t i = 0; i < LogRing::kCap * 2; ++i) pushStr(*r, 0, 'I', "t", "m");
+  REQUIRE(r->first() == r->next() - LogRing::kCap);
+}
+
+TEST_CASE("anneau : coupure UTF-8 propre") {
+  auto r = std::make_unique<LogRing>();
+  const size_t n = sizeof(LogEntry::msg) - 1;
+  std::string m(n - 1, 'a');
+  m += "\xc3\xa9\xc3\xa9";  // « éé » : le premier tient en partie seulement
+  r->push(0, 'I', "t", 1, m.c_str(), m.size());
+  LogEntry e{};
+  REQUIRE(r->get(0, e));
+  REQUIRE(strlen(e.msg) == n - 1);  // le « é » entame est retire
+  std::string m2(n - 2, 'a');
+  m2 += "\xc3\xa9x";
+  r->push(0, 'I', "t", 1, m2.c_str(), m2.size());
+  REQUIRE(r->get(1, e));
+  REQUIRE(std::string(e.msg) == std::string(n - 2, 'a') + "\xc3\xa9");
+}

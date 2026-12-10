@@ -2,6 +2,7 @@
 // API HTTP : /api/v1/status, /seen, /metrics, /log en lecture ; IHM
 // embarquee sur / ; OTA et redemarrage (avec jeton) dans ota.cpp.
 #include <cinttypes>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -123,6 +124,8 @@ esp_err_t getStatus(httpd_req_t* req) {
   }
   j.close('}');
   j.key("uptime").num(now / 1000);
+  j.key("time").open('{').key("synced").boolean(timeSynced());
+  j.key("boot_ms").num(bootEpochMs()).close('}');
   j.key("heap").open('{').key("free").num(esp_get_free_heap_size());
   j.key("min").num(esp_get_minimum_free_heap_size()).close('}');
   j.key("resetCause").str(resetCause());
@@ -273,21 +276,82 @@ esp_err_t getLog(httpd_req_t* req) {
   const uint32_t first = logFirst();
   const uint32_t next = logNext();
   if (from < first) from = first;
+  const uint64_t boot = bootEpochMs();
   observe::JsonOut j(s_buf, sizeof s_buf, &sink, req);
   j.open('{').key("first").num(first).key("total").num(next);
+  j.key("level").str(logLevelName());
   j.key("entries").open('[');
   uint32_t i = from;
   for (uint32_t n = 0; i < next && n < max && j.ok(); ++i, ++n) {
     observe::LogEntry e;
     if (!logGet(i, e)) continue;  // ecrasee entre-temps
     const char lvl[2] = {e.level, 0};
-    j.open('{').key("i").num(e.index).key("t").num(e.ms);
+    // ts : heure reelle (ms depuis 1970) ; up : seulement le temps depuis
+    // le demarrage (ligne d'avant l'heure NTP d'un demarrage precedent).
+    j.open('{').key("i").num(e.index);
+    if (e.flags & observe::kEpoch) j.key("ts").num(e.ms);
+    else if (!(e.flags & observe::kPrevBoot) && boot) j.key("ts").num(boot + e.ms);
+    else j.key("up").num(e.ms);
     j.key("l").str(lvl).key("g").str(e.tag).key("m").str(e.msg);
     if (e.flags & observe::kPrevBoot) j.key("prev").boolean(true);
     j.close('}');
   }
   j.close(']').key("to").num(i).close('}');
   return finish(req, j);
+}
+
+// Ecritures sans jeton (journal) : exiger un corps JSON bloque les
+// formulaires d'un site tiers (CSRF), qui ne peuvent pas poser ce type.
+bool jsonRequest(httpd_req_t* req) {
+  char ct[40];
+  return httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof ct) == ESP_OK &&
+         std::strncmp(ct, "application/json", 16) == 0;
+}
+
+esp_err_t replyJson(httpd_req_t* req, const char* status, const char* body) {
+  httpd_resp_set_status(req, status);
+  begin(req);
+  return httpd_resp_sendstr(req, body);
+}
+
+esp_err_t postLogClear(httpd_req_t* req) {
+  if (!jsonRequest(req))
+    return replyJson(req, "415 Unsupported Media Type", "{\"error\":\"content_type\"}");
+  logClear();
+  ESP_LOGI(TAG, "Journal effacé depuis l'interface web");
+  return replyJson(req, "200 OK", "{\"ok\":true}");
+}
+
+esp_err_t getLogLevel(httpd_req_t* req) {
+  char out[40];
+  snprintf(out, sizeof out, "{\"level\":\"%s\"}", logLevelName());
+  return replyJson(req, "200 OK", out);
+}
+
+// Corps {"level":"debug"} (none, error, warning, info, debug).
+esp_err_t putLogLevel(httpd_req_t* req) {
+  if (!jsonRequest(req))
+    return replyJson(req, "415 Unsupported Media Type", "{\"error\":\"content_type\"}");
+  char body[64] = {};
+  if (req->content_len >= sizeof body)
+    return replyJson(req, "413 Payload Too Large", "{\"error\":\"size\"}");
+  int got = 0;
+  while (got < static_cast<int>(req->content_len)) {
+    const int r = httpd_req_recv(req, body + got, req->content_len - got);
+    if (r <= 0) return replyJson(req, "400 Bad Request", "{\"error\":\"transfer\"}");
+    got += r;
+  }
+  char lvl[12] = {};
+  const char* k = std::strstr(body, "\"level\"");
+  const char* q = k ? std::strchr(k + 7, '"') : nullptr;
+  const char* e = q ? std::strchr(q + 1, '"') : nullptr;
+  if (!e || e - q - 1 <= 0 || e - q - 1 >= static_cast<int>(sizeof lvl))
+    return replyJson(req, "400 Bad Request", "{\"error\":\"level\"}");
+  std::memcpy(lvl, q + 1, static_cast<size_t>(e - q - 1));
+  if (!logSetLevel(lvl, true))
+    return replyJson(req, "400 Bad Request", "{\"error\":\"level\"}");
+  ESP_LOGW(TAG, "Niveau du journal réglé sur « %s » (enregistré)", lvl);
+  return getLogLevel(req);
 }
 
 extern const uint8_t kIndexGzStart[] asm("_binary_index_html_gz_start");
@@ -313,11 +377,11 @@ void httpStart() {
   cfg.max_open_sockets = 3;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 6144;
-  cfg.max_uri_handlers = 10;
+  cfg.max_uri_handlers = 14;
   cfg.recv_wait_timeout = 10;  // s : envoi d'une image par le reseau
   httpd_handle_t server = nullptr;
   if (httpd_start(&server, &cfg) != ESP_OK) {
-    ESP_LOGE(TAG, "serveur HTTP non demarre");
+    ESP_LOGE(TAG, "Serveur web non démarré : interface et API indisponibles");
     return;
   }
   const httpd_uri_t uris[] = {
@@ -329,6 +393,12 @@ void httpStart() {
        .user_ctx = nullptr},
       {.uri = "/api/v1/log", .method = HTTP_GET, .handler = &getLog,
        .user_ctx = nullptr},
+      {.uri = "/api/v1/log/clear", .method = HTTP_POST, .handler = &postLogClear,
+       .user_ctx = nullptr},
+      {.uri = "/api/v1/log/level", .method = HTTP_GET, .handler = &getLogLevel,
+       .user_ctx = nullptr},
+      {.uri = "/api/v1/log/level", .method = HTTP_PUT, .handler = &putLogLevel,
+       .user_ctx = nullptr},
       {.uri = "/", .method = HTTP_GET, .handler = &getIndex,
        .user_ctx = nullptr},
       {.uri = "/favicon.ico", .method = HTTP_GET, .handler = &getFavicon,
@@ -336,7 +406,7 @@ void httpStart() {
   };
   for (const auto& u : uris) httpd_register_uri_handler(server, &u);
   otaRegister(server);
-  ESP_LOGI(TAG, "IHM et API sur le port %d (OTA et redemarrage avec jeton)",
+  ESP_LOGI(TAG, "Interface web et API sur le port %d (mise à jour et redémarrage protégés par jeton)",
            cfg.server_port);
 }
 

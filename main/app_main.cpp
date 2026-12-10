@@ -5,9 +5,11 @@
 // chemin d'emission mais ne demarre pas le bus : rien ne peut emettre.
 #include <atomic>
 #include <cinttypes>
+#include <ctime>
 #include <cstdint>
 #include <string_view>
 
+#include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "observe/seen.hpp"
@@ -179,17 +181,99 @@ bool startListening(ebus::Controller& controller, bool rx_invert) {
 }
 #endif
 
-void logDetection(const rescue::Detection& d) {
+const char* addrName(uint8_t a) {
+  switch (a) {
+    case 0x03: return "chaudière, maître";
+    case 0x08: return "chaudière";
+    case 0x10: return "MiGo";
+    case 0x15: return "MiGo, esclave";
+    case 0x31: return "box ebusd";
+    case 0x36: return "box ebusd, esclave";
+    case 0xfe: return "diffusion";
+    default: return "inconnu";
+  }
+}
+
+// Regulateurs vus envoyer SetModeOverride (B510) : le journal n'annonce
+// en info que leur arrivee et leur silence, chaque telegramme est en debug.
+struct Pilot {
+  uint8_t addr;
+  uint64_t last_ms;
+  bool announced;
+};
+Pilot s_pilots[4] = {};
+constexpr uint64_t kPilotSilenceMs = 120000;
+
+void logDetection(const rescue::Detection& d, uint64_t now) {
   switch (d.seen) {
-    case rescue::Seen::foreign_ok:
-      ESP_LOGI(TAG, "B510 acquitte de %02x : maitre actif", d.source);
+    case rescue::Seen::foreign_ok: {
+      ESP_LOGD(TAG, "SetModeOverride (B510) de %02x (%s) acquitté par la chaudière",
+               d.source, addrName(d.source));
+      Pilot* p = nullptr;
+      for (auto& x : s_pilots)
+        if (x.last_ms && x.addr == d.source) p = &x;
+      if (!p)
+        for (auto& x : s_pilots)
+          if (!x.last_ms || (!p && now - x.last_ms > kPilotSilenceMs)) { p = &x; break; }
+      if (!p) break;
+      if (p->addr != d.source || !p->announced) {
+        ESP_LOGI(TAG, "Régulateur %02x (%s) actif : il envoie SetModeOverride à la chaudière, qui l'acquitte",
+                 d.source, addrName(d.source));
+      }
+      p->addr = d.source;
+      p->last_ms = now;
+      p->announced = true;
       break;
+    }
     case rescue::Seen::foreign_failed:
-      ESP_LOGW(TAG, "B510 de %02x non acquitte", d.source);
+      ESP_LOGW(TAG, "SetModeOverride (B510) de %02x (%s) non acquitté par la chaudière : télégramme perdu ou refusé",
+               d.source, addrName(d.source));
       break;
     default:
       break;
   }
+}
+
+void checkPilots(uint64_t now) {
+  for (auto& x : s_pilots) {
+    if (x.announced && now - x.last_ms > kPilotSilenceMs) {
+      ESP_LOGW(TAG, "Régulateur %02x (%s) silencieux : plus de SetModeOverride depuis %u s",
+               x.addr, addrName(x.addr), static_cast<unsigned>((now - x.last_ms) / 1000));
+      x.announced = false;
+    }
+  }
+}
+
+const char* stateText(rescue::State s) {
+  switch (s) {
+    case rescue::State::listen: return "écoute (n'émet rien)";
+    case rescue::State::active: return "émission de la consigne de secours";
+    case rescue::State::pause: return "pause (un régulateur a repris la main)";
+    case rescue::State::fault: return "défaut (émission bloquée)";
+  }
+  return "?";
+}
+
+const char* reasonText(rescue::Reason r) {
+  switch (r) {
+    case rescue::Reason::boot: return "démarrage";
+    case rescue::Reason::armed: return "secours armé";
+    case rescue::Reason::disarmed: return "secours désarmé";
+    case rescue::Reason::setpoint_invalid: return "consigne de secours invalide";
+    case rescue::Reason::foreign_master: return "un autre régulateur envoie SetModeOverride";
+    case rescue::Reason::no_syn: return "plus de signal sur le bus (aucun SYN)";
+    case rescue::Reason::error_rate: return "trop d'erreurs sur le bus";
+    case rescue::Reason::send_failed: return "échec d'envoi";
+    case rescue::Reason::send_result_missing: return "résultat d'envoi absent";
+    case rescue::Reason::fault: return "défaut";
+    case rescue::Reason::fault_cleared: return "défaut levé";
+    case rescue::Reason::takeover: return "aucun régulateur depuis le délai de garde : le secours prend le relais";
+    case rescue::Reason::yield: return "un régulateur est revenu : le secours se retire";
+    case rescue::Reason::resume: return "reprise";
+    case rescue::Reason::events_lost: return "des événements du bus ont été perdus";
+    case rescue::Reason::clock_backwards: return "horloge revenue en arrière";
+  }
+  return "?";
 }
 
 }  // namespace
@@ -208,10 +292,11 @@ bool synRecent(uint64_t now_ms) {
 extern "C" void app_main() {
   app::logInit();
 #if CONFIG_EBUS_V5_LISTEN_ONLY
-  ESP_LOGI(TAG, "ebus-v5-fw, variante LISTEN_ONLY (RX IO%d, TX non configure)",
-           CONFIG_EBUS_V5_RX_GPIO);
+  ESP_LOGI(TAG, "ebus-v5-fw %s, variante écoute seule : réception sur IO%d, émission impossible (TX non configuré)",
+           esp_app_get_description()->version, CONFIG_EBUS_V5_RX_GPIO);
 #else
-  ESP_LOGW(TAG, "ebus-v5-fw, variante normale : bus NON demarre");
+  ESP_LOGW(TAG, "ebus-v5-fw %s, variante normale : bus non démarré dans cette version",
+           esp_app_get_description()->version);
 #endif
   ledInit();
   static StaticSemaphore_t mtx_buf;
@@ -231,8 +316,8 @@ extern "C" void app_main() {
 #if CONFIG_EBUS_V5_LISTEN_ONLY
   const uint32_t rx_low = sampleRxLowPermille(400);
   const bool rx_inv = rxInverted(rx_low);
-  ESP_LOGI(TAG, "RX IO%d bas %" PRIu32 " pour mille au repos : ligne %s",
-           CONFIG_EBUS_V5_RX_GPIO, rx_low, rx_inv ? "inversee" : "normale");
+  ESP_LOGI(TAG, "Ligne RX (IO%d) au niveau bas %" PRIu32 " ‰ du temps avant l'écoute : polarité %s",
+           CONFIG_EBUS_V5_RX_GPIO, rx_low, rx_inv ? "inversée, corrigée par l'UART" : "normale");
   {
     app::Lock l;
     s_shared.rx_inverted = rx_inv;
@@ -246,7 +331,7 @@ extern "C" void app_main() {
     app::Lock l;
     s_shared.bus_started = true;
   } else {
-    ESP_LOGE(TAG, "demarrage de l'ecoute impossible");
+    ESP_LOGE(TAG, "Écoute du bus impossible à démarrer : aucun télégramme ne sera reçu");
   }
 #endif
   // Reseau apres le bus : la bibliotheque installe le service d'interruptions
@@ -267,6 +352,8 @@ extern "C" void app_main() {
 
   rescue::State last_state = rescue.state();
   uint64_t last_stats = nowMs();
+  uint32_t stats_minutes = 0;
+  bool time_logged = false;
   uint64_t last_lib_check = nowMs();
   uint32_t lib_dropped_seen = 0;
   uint32_t telegrams = 0, errors = 0;
@@ -294,7 +381,7 @@ extern "C" void app_main() {
       }
       if (ev.observed) ++telegrams;
       if (ev.counts_as_error) ++errors;
-      logDetection(glue::apply(ev, rescue, kOwn, now));
+      logDetection(glue::apply(ev, rescue, kOwn, now), now);
     }
     // Pertes dans les files de la bibliotheque (evincees sans rappel) :
     // relevees chaque seconde dans ses metriques, meme effet qu'une perte
@@ -357,11 +444,11 @@ extern "C" void app_main() {
 
     switch (rescue.tick(now)) {
       case rescue::Action::would_send:
-        ESP_LOGI(TAG, "SIMULATION : enverrait la consigne de secours");
+        ESP_LOGI(TAG, "Simulation : le secours enverrait maintenant SetModeOverride à la chaudière (aucune émission réelle)");
         break;
       case rescue::Action::send:
         // Impossible en E0 (simulation forcee) : par prudence, DEFAUT.
-        ESP_LOGE(TAG, "envoi demande en E0 : passage en DEFAUT");
+        ESP_LOGE(TAG, "Envoi demandé alors que l'émission est interdite dans cette version : secours mis en défaut");
         rescue.enterFault(now);
         break;
       case rescue::Action::none:
@@ -375,18 +462,29 @@ extern "C" void app_main() {
       s_shared.rescue_reason = rescue.lastReason();
     }
     if (rescue.state() != last_state) {
-      ESP_LOGW(TAG, "secours : %s -> %s (%s)", rescue::toString(last_state),
-               rescue::toString(rescue.state()),
-               rescue::toString(rescue.lastReason()));
+      ESP_LOGW(TAG, "Secours : %s → %s ; raison : %s", stateText(last_state),
+               stateText(rescue.state()), reasonText(rescue.lastReason()));
       last_state = rescue.state();
     }
     if (now - last_stats >= 60000) {
-      ESP_LOGI(TAG,
-               "telegrammes %" PRIu32 ", erreurs %" PRIu32
-               ", file pleine %" PRIu32 ", dernier SYN il y a %" PRIu64 " ms",
+      // Bilan : chaque minute en debug, chaque heure en info.
+      const bool hour = ++stats_minutes % 60 == 0;
+      ESP_LOG_LEVEL_LOCAL(hour ? ESP_LOG_INFO : ESP_LOG_DEBUG, TAG,
+               "Bilan depuis le démarrage : %" PRIu32 " télégrammes, %" PRIu32
+               " erreurs, %" PRIu32 " événements perdus ; dernier SYN il y a %" PRIu64 " ms",
                telegrams, errors, s_dropped.load(),
                syn && now > syn ? now - syn : 0);
       last_stats = now;
+      checkPilots(now);
+    }
+    if (!time_logged && app::timeSynced()) {
+      time_logged = true;
+      time_t t = time(nullptr);
+      struct tm lt;
+      localtime_r(&t, &lt);
+      char buf[32];
+      strftime(buf, sizeof buf, "%d/%m/%Y %H:%M:%S", &lt);
+      ESP_LOGI(TAG, "Heure réelle obtenue par NTP : %s (heure de Paris)", buf);
     }
 
     ledRx(s_rx_activity.exchange(false, std::memory_order_relaxed));

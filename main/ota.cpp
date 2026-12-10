@@ -123,13 +123,13 @@ esp_err_t postOta(httpd_req_t* req) {
     return reply(req, "400 Bad Request", "{\"error\":\"not_an_app\"}");
   const ota::Verdict v = ota::check(desc.project_name, desc.version, kListenOnly);
   if (v != ota::Verdict::ok) {
-    ESP_LOGW(TAG, "image refusee : %s (%.32s %.32s)", ota::verdictName(v),
+    ESP_LOGW(TAG, "Mise à jour refusée : %s (projet %.32s, version %.32s)", ota::verdictName(v),
              desc.project_name, desc.version);
     char out[80];
     std::snprintf(out, sizeof out, "{\"error\":\"%s\"}", ota::verdictName(v));
     return reply(req, "403 Forbidden", out);
   }
-  ESP_LOGI(TAG, "reception de %.32s (%u octets) vers %s", desc.version,
+  ESP_LOGI(TAG, "Mise à jour : réception de la version %.32s (%u octets) vers la partition %s", desc.version,
            static_cast<unsigned>(total), part->label);
 
   esp_ota_handle_t h = 0;
@@ -157,12 +157,12 @@ esp_err_t postOta(httpd_req_t* req) {
   // echoue ici (ESP_ERR_OTA_VALIDATE_FAILED).
   const esp_err_t err = esp_ota_end(h);
   if (err != ESP_OK) {
-    ESP_LOGW(TAG, "image invalide : %s", esp_err_to_name(err));
+    ESP_LOGW(TAG, "Mise à jour refusée : image invalide ou non signée (%s)", esp_err_to_name(err));
     return reply(req, "400 Bad Request", "{\"error\":\"invalid_or_unsigned\"}");
   }
   if (esp_ota_set_boot_partition(part) != ESP_OK)
     return reply(req, "500 Internal Server Error", "{\"error\":\"boot\"}");
-  ESP_LOGW(TAG, "image %.32s installee sur %s : redemarrage", desc.version, part->label);
+  ESP_LOGW(TAG, "Mise à jour : version %.32s installée sur %s, redémarrage dans 1 s", desc.version, part->label);
   reply(req, "200 OK", "{\"ok\":true,\"reboot\":true}");
   esp_timer_start_once(s_reboot, 1000 * 1000);
   return ESP_OK;
@@ -185,7 +185,7 @@ void otaInit() {
   esp_ota_img_states_t st;
   s_pending = esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
               st == ESP_OTA_IMG_PENDING_VERIFY;
-  if (s_pending) ESP_LOGW(TAG, "nouvelle image a l'essai : validation sous 3 min");
+  if (s_pending) ESP_LOGW(TAG, "Nouvelle version à l'essai : validée après 60 s de bon fonctionnement, sinon retour à la précédente (3 min au plus)");
 }
 
 void otaBootTick(uint64_t now_ms, bool bus_ok) {
@@ -194,10 +194,10 @@ void otaBootTick(uint64_t now_ms, bool bus_ok) {
     case ota::Boot::validate:
       esp_ota_mark_app_valid_cancel_rollback();
       s_pending = false;
-      ESP_LOGI(TAG, "nouvelle image validee");
+      ESP_LOGI(TAG, "Nouvelle version validée : elle est conservée");
       break;
     case ota::Boot::rollback:
-      ESP_LOGE(TAG, "nouvelle image non validee : retour a la precedente");
+      ESP_LOGE(TAG, "Nouvelle version non validée (bus ou Wi-Fi défaillant) : retour à la version précédente");
       esp_ota_mark_app_invalid_rollback_and_reboot();
       break;
     case ota::Boot::wait:

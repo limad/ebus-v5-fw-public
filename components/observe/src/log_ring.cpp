@@ -7,12 +7,26 @@ namespace observe {
 namespace {
 
 void copyText(char* dst, size_t cap, const char* src, size_t n) {
-  if (n > cap - 1) n = cap - 1;
   size_t k = 0;
+  bool cut = false;
   for (size_t i = 0; i < n && src[i] != '\0'; ++i) {
     const char c = src[i];
     if (c == '\r' || c == '\n') continue;
+    if (k == cap - 1) {
+      cut = true;
+      break;
+    }
     dst[k++] = (static_cast<unsigned char>(c) < 0x20) ? ' ' : c;
+  }
+  // Coupure au milieu d'un caractere UTF-8 : retirer le caractere entame.
+  if (cut) {
+    size_t j = k;
+    while (j > 0 && (static_cast<unsigned char>(dst[j - 1]) & 0xC0) == 0x80) --j;
+    if (j > 0 && (static_cast<unsigned char>(dst[j - 1]) & 0xC0) == 0xC0) {
+      const unsigned char lead = static_cast<unsigned char>(dst[j - 1]);
+      const size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+      if (k - (j - 1) < need) k = j - 1;
+    }
   }
   std::memset(dst + k, 0, cap - k);
 }

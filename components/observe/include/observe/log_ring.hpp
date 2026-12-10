@@ -14,24 +14,25 @@ namespace observe {
 // Type trivial (sans initialiseurs) : il doit pouvoir vivre en memoire non
 // initialisee au reset sans constructeur qui l'efface au demarrage.
 struct LogEntry {
-  uint64_t ms;        // temps depuis le demarrage (de son propre demarrage)
+  uint64_t ms;        // depuis le demarrage, ou heure reelle si kEpoch
   uint32_t index;     // numero global dans l'anneau
   uint32_t check;     // somme de controle (copie persistante)
   char level;         // E, W, I, D, V
   uint8_t flags;      // kPrevBoot
   char tag[14];
-  char msg[96];
+  char msg[160];
 };
-static_assert(sizeof(LogEntry) == 128, "entree de 128 octets");
+static_assert(sizeof(LogEntry) == 192, "entree de 192 octets");
 static_assert(std::is_trivially_default_constructible<LogEntry>::value &&
                   std::is_trivially_copyable<LogEntry>::value,
               "LogEntry trivial");
 
 inline constexpr uint8_t kPrevBoot = 1;  // ligne d'avant le redemarrage
+inline constexpr uint8_t kEpoch = 2;     // ms = heure reelle (ms depuis 1970)
 
 class LogRing {
  public:
-  static constexpr size_t kCap = 128;  // 16 Ko
+  static constexpr size_t kCap = 128;  // 24 Ko
 
   // Ajoute une ligne (tronquee si besoin) ; retourne son numero.
   uint32_t push(uint64_t ms, char level, const char* tag, size_t tag_len,
@@ -39,8 +40,12 @@ class LogRing {
   uint32_t push(const LogEntry& e);  // garde ms, niveau, texte et drapeaux
   uint32_t next() const { return next_; }  // numero de la prochaine ligne
   uint32_t first() const {
-    return next_ > kCap ? next_ - static_cast<uint32_t>(kCap) : 0;
+    const uint32_t f = next_ > kCap ? next_ - static_cast<uint32_t>(kCap) : 0;
+    return f > base_ ? f : base_;
   }
+  // Efface : les lignes presentes deviennent illisibles, la numerotation
+  // continue (un client qui suit le journal ne la voit pas repartir de 0).
+  void clear() { base_ = next_; }
   // Copie la ligne numero i ; faux si elle n'existe pas ou a ete ecrasee.
   bool get(uint32_t i, LogEntry& out) const;
   const LogEntry& last() const;  // valide si next() > 0
@@ -48,6 +53,7 @@ class LogRing {
  private:
   LogEntry e_[kCap];
   uint32_t next_ = 0;
+  uint32_t base_ = 0;
 };
 
 uint32_t logChecksum(const LogEntry& e);
@@ -55,7 +61,7 @@ uint32_t logChecksum(const LogEntry& e);
 // Copie des dernieres lignes, placee en memoire non initialisee au reset.
 struct LogPersist {
   static constexpr size_t kCap = 16;
-  static constexpr uint32_t kMagic = 0x4c4f4731;  // "LOG1"
+  static constexpr uint32_t kMagic = 0x4c4f4732;  // "LOG2"
   uint32_t magic;
   uint32_t next;
   LogEntry e[kCap];

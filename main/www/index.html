@@ -29,6 +29,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 th{color:var(--mute);font-weight:600;cursor:pointer;white-space:nowrap;position:sticky;top:0;background:var(--card)}
 td.hex{font-family:var(--mono);word-break:break-all}
+.rc{padding:1px 6px;font-size:12px}
 td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
 input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
@@ -97,16 +98,20 @@ async function pageEtat(){
 let busSort={k:"last",d:-1},busFilter="";
 async function pageBus(){
   const m=$("#main");
-  m.innerHTML=`<div class="bar"><input id="flt" placeholder="filtrer (hex, adresse…)" size="28" value="${esc(busFilter)}"><span id="bsum" class="mute"></span></div><div class="tbl"><table><thead><tr>
-  <th data-k="qq">De</th><th data-k="zz">Vers</th><th data-k="pbsb">PB SB</th><th data-k="data">Données</th><th data-k="slave">Réponse</th><th data-k="count">Nb</th><th data-k="last">Vu il y a</th></tr></thead><tbody id="bt"></tbody></table></div>`;
+  m.innerHTML=`<div class="bar"><input id="flt" placeholder="filtrer (hex, adresse…)" size="28" value="${esc(busFilter)}"><button id="bcp" title="Copier les lignes affichées (texte tabulé)">Copier</button><span id="bsum" class="mute"></span></div><div class="tbl"><table><thead><tr>
+  <th data-k="qq">De</th><th data-k="zz">Vers</th><th data-k="pbsb">PB SB</th><th data-k="data">Données</th><th data-k="slave">Réponse</th><th data-k="count">Nb</th><th data-k="last">Vu il y a</th><th></th></tr></thead><tbody id="bt"></tbody></table></div>`;
   $("#flt").oninput=e=>{busFilter=e.target.value.toLowerCase();draw()};
   m.querySelectorAll("th").forEach(th=>th.onclick=()=>{const k=th.dataset.k;busSort=busSort.k===k?{k,d:-busSort.d}:{k,d:k==="count"||k==="last"?-1:1};draw()});
-  let rows=[],now=0,info="";
+  let rows=[],now=0,info="",shownRows=[];
+  const raw=r=>r.qq+r.zz+r.pbsb.replace(" ","")+(r.data?pad((r.data.length/2).toString(16)):"00")+r.data+(r.slave?" / "+pad((r.slave.length/2).toString(16))+r.slave:"");
+  $("#bcp").onclick=async e=>{const t=["De\tVers\tPBSB\tDonnées\tRéponse\tNb\tVu il y a (s)",...shownRows.map(r=>[r.qq,r.zz,r.pbsb.replace(" ",""),r.data,r.slave,r.count,((now-r.last)/1000).toFixed(1)].join("\t"))].join("\n");flash(e.target,await copyText(t)?"Copié":"Échec")};
+  $("#bt").onclick=async e=>{const b=e.target.closest(".rc");if(!b)return;const r=shownRows[+b.dataset.i];if(r)flash(b,await copyText(raw(r))?"✓":"✗")};
   function draw(){
     const f=busFilter.replace(/\s/g,"");
     const list=rows.filter(r=>!f||(r.qq+r.zz+r.pbsb+r.data+r.slave+(ADDR[r.qq]||"")+(ADDR[r.zz]||"")).toLowerCase().includes(f));
     list.sort((a,b)=>{const x=a[busSort.k],y=b[busSort.k];return(x<y?-1:x>y?1:0)*busSort.d});
-    $("#bt").innerHTML=list.map(r=>`<tr><td>${who(r.qq)}</td><td>${who(r.zz)}</td><td class="hex">${r.pbsb}</td><td class="hex">${r.data}</td><td class="hex">${r.slave||'<span class="mute">—</span>'}</td><td class="n">${r.count}</td><td class="n">${ago(now-r.last)}</td></tr>`).join("");
+    $("#bt").innerHTML=list.map(r=>`<tr><td>${who(r.qq)}</td><td>${who(r.zz)}</td><td class="hex">${r.pbsb}</td><td class="hex">${r.data}</td><td class="hex">${r.slave||'<span class="mute">—</span>'}</td><td class="n">${r.count}</td><td class="n">${ago(now-r.last)}</td><td><button class="rc" data-i="${list.indexOf(r)}" title="Copier ce télégramme (hex)">⧉</button></td></tr>`).join("");
+    shownRows=list;
     $("#bsum").textContent=`${list.length} / ${rows.length} entrées · ${info}`;
   }
   every(3000,async()=>{
@@ -116,30 +121,41 @@ async function pageBus(){
 }
 
 /* ---- Journal ---- */
-const J={next:null,lines:[],follow:true,level:"I"};
-const LV={E:0,W:1,I:2,D:3,V:4};
+const J={next:null,lines:[],follow:true,q:""};
+const LVN={E:"ERROR",W:"WARNING",I:"INFO",D:"DEBUG",V:"DEBUG"};
+const pad=(n,w=2)=>String(n).padStart(w,"0");
+const stamp=l=>{if(l.ts==null)return `+${(l.up/1000).toFixed(3)} s`;const d=new Date(l.ts);return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(),3)}`};
+async function copyText(t){try{if(navigator.clipboard&&isSecureContext){await navigator.clipboard.writeText(t);return true}}catch(e){}
+  const ta=document.createElement("textarea");ta.value=t;ta.style.position="fixed";ta.style.opacity="0";document.body.appendChild(ta);ta.select();let ok=false;try{ok=document.execCommand("copy")}catch(e){}ta.remove();return ok}
+function flash(el,txt){const o=el.textContent;el.textContent=txt;setTimeout(()=>el.textContent=o,1200)}
 function pageJournal(){
   const m=$("#main");
-  m.innerHTML=`<div class="bar"><select id="lv"><option value="E">erreurs</option><option value="W">+ avertissements</option><option value="I">+ infos</option><option value="V">tout</option></select>
-  <label><input type="checkbox" id="fol"> suivre</label><button id="dl">Télécharger</button><span id="lsum" class="mute"></span></div><div id="log"></div>`;
-  $("#lv").value=J.level;$("#fol").checked=J.follow;
-  $("#lv").onchange=e=>{J.level=e.target.value;render()};$("#fol").onchange=e=>{J.follow=e.target.checked};
-  $("#dl").onclick=()=>{const t=J.lines.map(fmt).join("\n");const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([t],{type:"text/plain"}));a.download="ebus-v5-journal.txt";a.click();URL.revokeObjectURL(a.href)};
-  const fmt=l=>l.gap?`--- ${l.gap} ---`:`${l.prev?"[avant reset] ":""}${(l.t/1000).toFixed(3).padStart(10)} ${l.l} ${l.g}: ${l.m}`;
+  m.innerHTML=`<div class="bar"><label>Niveau <select id="lv" title="Niveau enregistré par le v5 (gardé après redémarrage)"><option value="debug">Debug</option><option value="info">Info</option><option value="warning">Warning</option><option value="error">Error</option><option value="none">Aucun</option></select></label>
+  <input id="q" placeholder="rechercher" size="18"><label><input type="checkbox" id="fol"> suivre</label>
+  <button id="cp">Copier</button><button id="dl">Télécharger</button><button class="dan" id="clr">Effacer</button><span id="lsum" class="mute"></span></div><div id="log"></div>`;
+  $("#fol").checked=J.follow;$("#q").value=J.q;
+  $("#fol").onchange=e=>{J.follow=e.target.checked};
+  $("#q").oninput=e=>{J.q=e.target.value.toLowerCase();render()};
+  $("#lv").onchange=async e=>{try{await api("/log/level",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({level:e.target.value})})}catch(x){alert("Niveau non changé : "+x.message)}};
+  const fmt=l=>l.gap?`--- ${l.gap} ---`:`[${stamp(l)}][${LVN[l.l]||l.l}]${l.prev?"[avant reset]":""} ${l.g?l.g+" : ":""}${l.m}`;
+  const shown=()=>J.lines.filter(l=>l.gap||!J.q||fmt(l).toLowerCase().includes(J.q));
+  $("#cp").onclick=async e=>flash(e.target,await copyText(shown().map(fmt).join("\n"))?"Copié":"Échec");
+  $("#dl").onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([J.lines.map(fmt).join("\n")],{type:"text/plain"}));a.download="ebus-v5-journal.txt";a.click();URL.revokeObjectURL(a.href)};
+  $("#clr").onclick=async()=>{if(!confirm("Effacer le journal du v5 ?"))return;try{await api("/log/clear",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});J.lines=[];render()}catch(x){alert("Échec : "+x.message)}};
   function line(l){const d=document.createElement("div");d.className=l.gap?"gap":(l.l+(l.prev?" p":""));d.textContent=fmt(l);return d}
-  function show(l){return l.gap||LV[l.l]<=LV[J.level]}
-  function render(){const b=$("#log");b.textContent="";J.lines.filter(show).forEach(l=>b.appendChild(line(l)));if(J.follow)b.scrollTop=b.scrollHeight}
+  function render(){const b=$("#log");if(!b)return;b.textContent="";shown().forEach(l=>b.appendChild(line(l)));if(J.follow)b.scrollTop=b.scrollHeight}
   render();
   every(2000,async()=>{
     try{
       let d=await api("/log"+(J.next!=null?"?from="+J.next+"&max=100":"?max=100"));
       if(J.next!=null&&d.total<J.next){J.lines.push({gap:"redémarrage du v5"});J.next=null;d=await api("/log?max=100")}
+      if(document.activeElement!==$("#lv"))$("#lv").value=d.level;
       const add=[];
-      if(J.next!=null&&d.first>J.next)add.push({gap:`${d.first-J.next} ligne(s) perdue(s)`});
+      if(J.next!=null&&d.first>J.next)add.push({gap:`${d.first-J.next} ligne(s) effacée(s) ou perdue(s)`});
       add.push(...d.entries);J.next=d.to;
       if(add.length){J.lines.push(...add);if(J.lines.length>2000)J.lines.splice(0,J.lines.length-2000);
-        const b=$("#log");if(!b)return;add.filter(show).forEach(l=>b.appendChild(line(l)));if(J.follow)b.scrollTop=b.scrollHeight}
-      $("#lsum").textContent=`${J.lines.length} lignes (n° ${d.first} à ${d.total-1} sur le v5)`;
+        const b=$("#log");if(!b)return;add.filter(l=>l.gap||!J.q||fmt(l).toLowerCase().includes(J.q)).forEach(l=>b.appendChild(line(l)));if(J.follow)b.scrollTop=b.scrollHeight}
+      $("#lsum").textContent=`${J.lines.length} lignes`;
     }catch(e){$("#lsum").textContent="injoignable"}
   });
 }

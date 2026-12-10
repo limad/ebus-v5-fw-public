@@ -71,6 +71,12 @@ void logSkipTask(const char* name);  // tache dont la pile est trop juste
 uint32_t logNext();
 uint32_t logFirst();
 bool logGet(uint32_t i, observe::LogEntry& out);
+void logClear();
+void logLoadLevel();                         // apres l'ouverture de la NVS
+bool logSetLevel(const char* name, bool save);  // none|error|warning|info|debug
+const char* logLevelName();
+bool timeSynced();       // heure reelle obtenue (NTP)
+uint64_t bootEpochMs();  // heure reelle du demarrage, 0 si inconnue
 
 // ota.cpp
 void otaInit();
