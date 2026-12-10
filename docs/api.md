@@ -20,6 +20,7 @@ Jeton : en-tête `Authorization: Bearer <jeton>` (fichier `keys/ota_token`).
 | `GET /defs` | paquet de définitions actif, paquet précédent, cache (`used`, `overflow`, `unmatched`, `skipped`, `lock_max_us`), `persisted` |
 | `GET /values?from=` | messages vus, décodés, par pages de 10 (`more`) — IHM |
 | `GET /push` | configuration de l'envoi (URL sans sa requête), compteurs, coût du décodage |
+| `GET /traffic` | mesures M4/M5 : trafic par maître et par message (voir plus bas) |
 
 ### Compatible micro-ebusd (client `microEbusdApi` de jeebusd)
 
@@ -47,6 +48,7 @@ Réponse d'un message : `{name, circuit, f, e, write, passive, zz, id, fields:[{
 | `POST /defs/rollback` | revient au paquet précédent |
 | `PUT /push` `{"url","enabled","gap","full","filter"}` | configure l'envoi vers Jeedom (champs absents inchangés) |
 | `POST /push/now` | envoi complet immédiat |
+| `POST /traffic/reset` | recommence les mesures M4/M5 (`Content-Type: application/json` exigé) |
 | `PUT /log/level`, `POST /log/clear` | journal (`Content-Type: application/json` exigé) |
 | `POST /ota`, `POST /reboot` | mise à jour signée, redémarrage |
 
@@ -87,6 +89,27 @@ Le filtre est une liste de motifs avec `*`, séparés par des virgules, appliqu�
 - `Msg::rang::nom` au-delà, ou si des noms se répètent.
 
 Le résumé du dernier lot est dans le cache Jeedom `jeebusd::v5push` (nombre de messages, commandes mises à jour, commandes introuvables, durée du traitement).
+
+## Mesures de trafic (M4/M5)
+
+Le v5 compte lui-même qui parle sur le bus.
+
+- **Une entrée par clé** `QQ ZZ PB SB`, plus le premier octet de données pour B509 et B524, ce qui distingue la lecture (`0d`) de l'écriture (`0e`) d'un registre. 24 entrées au plus.
+- **Ce qui est compté** :
+  - les télégrammes complets (`count`) ;
+  - les télégrammes en erreur dont l'en-tête est lisible et l'émetteur une adresse de maître valide (`errs`).
+- **Pour chaque entrée** :
+  - première et dernière fois, en heure réelle ;
+  - intervalle entre deux occurrences, en ms : minimum, moyen, maximum ;
+  - histogramme des intervalles (`buckets_s` donne les bornes : 5, 15, 30, 60, 120, 300, 900 s, puis au-delà) ;
+  - les 3 plus grands trous, avec l'heure de leur fin.
+- **Redémarrages du v5** : un intervalle n'est jamais mesuré à travers un redémarrage. `observed_s` ne compte que le temps où le bus vit (SYN reçu depuis moins de 1 s).
+- **Sauvegarde en NVS** :
+  - toutes les 30 min ;
+  - avant chaque redémarrage logiciel (mise à jour, bouton Redémarrer) ;
+  - une coupure de courant perd au plus 30 min de mesures.
+
+Rapport Markdown : `tools/m45_report.py report --v5 http://<v5>`. Instantanés horaires, facultatifs : `tools/m45_report.py snapshot …`. Ils ajoutent l'activité heure par heure.
 
 ## Capacité mesurée (2026-12-10, v5 en écoute seule sur le bus réel)
 

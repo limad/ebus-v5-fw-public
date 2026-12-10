@@ -237,3 +237,19 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
   derniers télégrammes en erreur sont désormais dans `/api/v1/metrics`.
 - Pile du bus (bibliothèque) : 812 octets libres au plus bas sur 2048, à
   surveiller.
+
+## M4/M5 : mesures de trafic en écoute seule — démarrées le 2026-12-10 à 09:17
+
+- **But** (`docs/secours_mode_autonome_risques.md`, §6) :
+  - M4 : rythme et trous du MiGo sur plusieurs jours, pour fixer la fenêtre de prise de relais (R9) ;
+  - M5 : inventaire des maîtres et des B5xx écrits sur 7 jours.
+- **Méthode** : le v5 compte lui-même (`observe::TrafficStats`, `GET /api/v1/traffic`, page Trafic de l'IHM).
+  - Les compteurs sont gardés en NVS et survivent aux mises à jour : vérifié, 2 démarrages sans perte.
+  - Rapport : `tools/m45_report.py report --v5 http://192.168.1.157`.
+- **Premiers chiffres** (minutes) :
+  - SetMode (B510) du MiGo toutes les 10 s (de 10,0 à 10,9 s) ;
+  - B511 du MiGo toutes les ~4 s ;
+  - 3 maîtres : 10 (MiGo), 31 (box ebusd), et 03 (la chaudière, seulement ses B512 vers 0x64 sans réponse).
+- **À relire le 2026-12-17** pour les chiffres sur 7 jours.
+  - Ne pas remettre à zéro d'ici là.
+  - Les mises à jour du v5 restent possibles : elles ne perdent pas les mesures.

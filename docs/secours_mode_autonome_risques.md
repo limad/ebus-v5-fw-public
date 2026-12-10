@@ -110,4 +110,4 @@ Gravité : **3** = dommage matériel ou sanitaire, **2** = inconfort ou coût im
 | M4 | Période du MiGo sur plusieurs jours : min, max, trous | fixer la fenêtre de prise de relais (R9) ; le v5 peut le mesurer seul, en écoute |
 | M5 | Inventaire des maîtres et des B5xx écrits sur 7 jours | repérer un régulateur rare (R9) ; en écoute, sans risque |
 
-M4 et M5 se font **dès maintenant**, en écoute seule. M1, M2 et M3 demandent une écriture sur le bus, donc l'étape E5 et ton accord.
+M4 et M5 se font **dès maintenant**, en écoute seule (en cours depuis le 2026-12-10, voir `docs/journal.md` et `tools/m45_report.py`). M1, M2 et M3 demandent une écriture sur le bus, donc l'étape E5 et ton accord.
