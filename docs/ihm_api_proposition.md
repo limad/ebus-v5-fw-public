@@ -132,3 +132,11 @@ Déjà décrit dans `conception.md` §6 : jusqu'à 2 URL, POST JSON groupé (1 s
 1. Format des définitions : **décidé (2026-12-10) : paquet compilé sur la box.**
 2. Langue de l'IHM : **décidé (2026-12-10) : français seul.**
 3. Intégration Jeedom : **décidé (2026-12-10) : A puis B.** D'abord le v5 à côté d'ebusd (source poussée dans jeebusd, ebusd et la v6 restent la voie principale) ; plus tard, une fois l'émission validée et le v5 éprouvé, il remplace ebusd et la v6 (jeebusd via `microEbusdApi.class.php`).
+
+## 11. Pistes relevées sur la v6 (2026-12-10)
+
+- **mDNS** : la v6 s'annonce (`ebus-c6.local`). L'option `mdns:` d'ebusd (≥ 24.1) découvre seule un adaptateur **en protocole enhanced** (`ens`, port 9999). Le v5 ne parle pas ce protocole. Seul gain utile : le nom `ebus-v5.local` à la place de l'IP, si le DHCP la change. Le coût est faible (composant `espressif/mdns`). À ajouter avec E4 (push), pour que jeebusd trouve le v5 par son nom.
+- **Point d'accès Wi-Fi** : la v6 en a un (`EbusV6_AP`, éteint). Un point d'accès permanent ou automatique quand le Wi-Fi tombe ouvrirait un accès à chaque panne de box : refusé. Option retenue : **à la demande, par appui long sur le bouton au démarrage**, limité à 10 min, protégé par WPA2 avec un mot de passe propre à l'appareil, et ne servant qu'à la page de réglage du Wi-Fi. Il servirait de secours si le mot de passe Wi-Fi change sans PC sous la main. Priorité basse, car la console USB fait déjà ce travail.
+- **Authentification HTTP** de la v6 (`httpd.user/pass`, basique, désactivée) : on pourrait la proposer en option pour protéger aussi la **consultation** de l'IHM.
+- **`/api/v1/pin`** de la v6 : commande des LED (couleur, luminosité) par l'API. Côté v5, les LED restent réservées aux états (bleue = secours, verte = réception), sans commande externe.
+- **`cmds`** (commandes au démarrage), **syslog** (`log.slevel`), **chien de garde réseau** (`watchdog`, `watchact`) : à reprendre plus tard (syslog prévu au §6).
