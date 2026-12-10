@@ -94,6 +94,11 @@ Error Bundle::open(const uint8_t* data, size_t len, bool check_digest) {
   return e;
 }
 
+// Une chaine referencee doit se terminer avant la fin du reservoir.
+bool strOk(const uint8_t* pool, uint32_t slen, uint32_t off) {
+  return off < slen && std::memchr(pool + off, 0, slen - off) != nullptr;
+}
+
 const char* Bundle::str(uint32_t off) const {
   // valide : off < slen_ et le reservoir finit par un NUL (validate)
   return reinterpret_cast<const char*>(data_ + str_off_ + (off < slen_ ? off : 0));
@@ -101,12 +106,14 @@ const char* Bundle::str(uint32_t off) const {
 
 Error Bundle::validate() const {
   if (data_[str_off_] != 0 || data_[str_off_ + slen_ - 1] != 0) return Error::layout;
-  if (meta_off_ >= slen_) return Error::layout;
+  const uint8_t* pool = data_ + str_off_;
+  if (!strOk(pool, slen_, meta_off_)) return Error::layout;
   // Circuits : contigus, dans l'ordre, couvrant tous les messages.
   uint32_t expect = 0;
   for (uint16_t c = 0; c < nc_; ++c) {
     const uint8_t* r = data_ + circ_off_ + size_t{c} * kCircRec;
-    if (u32(r) >= slen_ || u16(r + 4) != expect || u16(r + 6) == 0) return Error::layout;
+    if (!strOk(pool, slen_, u32(r)) || u16(r + 4) != expect || u16(r + 6) == 0)
+      return Error::layout;
     expect += u16(r + 6);
   }
   if (expect != nm_) return Error::layout;
@@ -114,7 +121,9 @@ Error Bundle::validate() const {
   for (uint16_t i = 0; i < nm_; ++i) {
     const uint8_t* r = data_ + msg_off_ + size_t{i} * kMsgRec;
     const uint8_t flags = r[4], idlen = r[6], fc = r[7];
-    if (u32(r) >= slen_ || (flags & ~(kMsgFlags | kMsgNoZz)) != 0) return Error::layout;
+    if (!strOk(pool, slen_, u32(r)) || (flags & ~(kMsgFlags | kMsgNoZz)) != 0)
+      return Error::layout;
+    if (fc > kMaxFields) return Error::layout;
     if (idlen < 2 || idlen > kMaxId) return Error::layout;
     const uint16_t ff = u16(r + 18), ci = u16(r + 20);
     if (ci >= nc_ || ff != next_field || uint32_t{ff} + fc > nf_) return Error::layout;
@@ -127,14 +136,14 @@ Error Bundle::validate() const {
   codec::ValueName vbuf[kMaxValues];
   for (uint16_t k = 0; k < nf_; ++k) {
     const uint8_t* r = data_ + field_off_ + size_t{k} * kFieldRec;
-    if (u32(r) >= slen_ || u32(r + 4) >= slen_) return Error::layout;
+    if (!strOk(pool, slen_, u32(r)) || !strOk(pool, slen_, u32(r + 4))) return Error::layout;
     const uint16_t fv = u16(r + 12);
     const uint8_t code = r[14], master = r[16], nvals = r[17];
     if (code >= kTypeCount) return Error::type;
     if (master > 1 || fv != next_value || uint32_t{fv} + nvals > nv_) return Error::layout;
     for (uint8_t j = 0; j < nvals; ++j) {
       const uint8_t* v = data_ + value_off_ + (size_t{fv} + j) * kValueRec;
-      if (u32(v + 4) >= slen_) return Error::layout;
+      if (!strOk(pool, slen_, u32(v + 4))) return Error::layout;
       vbuf[j] = {u32(v), str(u32(v + 4))};
     }
     codec::Field f;
@@ -183,8 +192,12 @@ MsgView Bundle::message(uint16_t i) const {
 
 bool Bundle::field(const MsgView& m, uint8_t k, FieldView& out,
                    codec::ValueName* vbuf, size_t vcap) const {
-  if (!ok_ || k >= m.field_count || m.index >= nm_) return false;
-  const uint8_t* r = data_ + field_off_ + (size_t{m.first_field} + k) * kFieldRec;
+  if (!ok_ || m.index >= nm_) return false;
+  // Bornes relues dans le paquet (valide) : une vue forgee ne peut pas
+  // faire sortir de la table des champs.
+  const uint8_t* mr = data_ + msg_off_ + size_t{m.index} * kMsgRec;
+  if (k >= mr[7]) return false;
+  const uint8_t* r = data_ + field_off_ + (size_t{u16(mr + 18)} + k) * kFieldRec;
   const uint16_t fv = u16(r + 12);
   const uint8_t nvals = r[17];
   if (nvals > vcap) return false;

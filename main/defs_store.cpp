@@ -13,6 +13,8 @@
 // En ecoute seule, from=0 et from=1 repondent depuis le cache (valeurs vues
 // passer sur le bus, y compris les reponses aux lectures de la box) ;
 // from=2 (lecture forcee) et set sont refuses.
+#include <atomic>
+#include <cerrno>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -55,8 +57,9 @@ int s_slot = -1;  // emplacement actif, -1 : aucun paquet
 esp_partition_mmap_handle_t s_map = 0;
 bool s_mapped = false;
 uint32_t s_unmatched = 0;   // telegrammes sans definition
-uint32_t s_skipped = 0;     // mises a jour du cache sautees (verrou pris)
+std::atomic<uint32_t> s_skipped{0};  // mises a jour sautees (verrou pris), hors verrou
 bool s_upload_busy = false;
+bool s_persisted = true;  // choix de l'emplacement bien enregistre en NVS
 
 struct Guard {
   explicit Guard(TickType_t wait = portMAX_DELAY)
@@ -127,12 +130,16 @@ bool slotValid(int slot, uint32_t* created, uint8_t digest[32]) {
   return ok;
 }
 
-void saveSlot(int slot) {
+bool saveSlot(int slot) {
   nvs_handle_t h;
-  if (nvs_open("defs", NVS_READWRITE, &h) != ESP_OK) return;
-  nvs_set_i8(h, "slot", static_cast<int8_t>(slot));
-  nvs_commit(h);
+  if (nvs_open("defs", NVS_READWRITE, &h) != ESP_OK) return false;
+  esp_err_t e = nvs_set_i8(h, "slot", static_cast<int8_t>(slot));
+  if (e == ESP_OK) e = nvs_commit(h);
   nvs_close(h);
+  if (e != ESP_OK)
+    ESP_LOGE(TAG, "Choix du paquet non enregistré (NVS : %s) : l'ancien reviendra au redémarrage",
+             esp_err_to_name(e));
+  return e == ESP_OK;
 }
 
 int loadSlot() {
@@ -179,7 +186,11 @@ int queryInt(httpd_req_t* req, const char* key, int def) {
   char q[64], v[12];
   if (httpd_req_get_url_query_str(req, q, sizeof q) != ESP_OK) return def;
   if (httpd_query_key_value(q, key, v, sizeof v) != ESP_OK) return def;
-  return static_cast<int>(strtol(v, nullptr, 10));
+  char* end = nullptr;
+  errno = 0;
+  const long n = strtol(v, &end, 10);
+  if (end == v || *end != 0 || errno != 0 || n < 0 || n > 65535) return -1;
+  return static_cast<int>(n);
 }
 
 void hexStr(char* out, const uint8_t* d, size_t n) {
@@ -304,7 +315,7 @@ esp_err_t getDefs(httpd_req_t* req) {
     Guard g;
     other = s_slot == 0 ? 1 : 0;
     other_ok = slotValid(other, &other_created, other_digest);
-    j.open('{').key("listen_only").boolean(kListenOnly);
+    j.open('{').key("listen_only").boolean(kListenOnly).key("persisted").boolean(s_persisted);
     j.key("active");
     if (s_slot >= 0 && s_bundle.valid()) {
       char d[65];
@@ -382,7 +393,7 @@ esp_err_t putDefs(httpd_req_t* req) {
   {
     Guard g;
     e = mapSlot(target);
-    if (e == defs::Error::ok) saveSlot(target);
+    if (e == defs::Error::ok) s_persisted = saveSlot(target);
   }
   s_upload_busy = false;
   if (e != defs::Error::ok) {
@@ -403,7 +414,7 @@ esp_err_t postRollback(httpd_req_t* req) {
     Guard g;
     target = s_slot == 0 ? 1 : 0;
     e = mapSlot(target);
-    if (e == defs::Error::ok) saveSlot(target);
+    if (e == defs::Error::ok) s_persisted = saveSlot(target);
   }
   if (e != defs::Error::ok) {
     char out[64];
@@ -418,6 +429,7 @@ esp_err_t postRollback(httpd_req_t* req) {
 esp_err_t getList(httpd_req_t* req) {
   constexpr int kPage = 40;
   const int from = queryInt(req, "from", 0);
+  if (from < 0) return reply(req, "400 Bad Request", "{\"error\":\"from\"}");
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   char buf[256];
@@ -440,7 +452,7 @@ esp_err_t getList(httpd_req_t* req) {
     out.open('{').key("name").str(name).key("file").str(name).close('}');
   }
   out.close(']').key("messages").open('[');
-  int i = from < 0 ? 0 : from;
+  int i = from;
   for (int k = 0; i < nm && k < kPage && out.ok(); ++i, ++k) {
     Mem m{s_out, sizeof s_out, 0};
     observe::JsonOut j(s_chunk, sizeof s_chunk, &sinkMem, &m);
@@ -466,6 +478,7 @@ esp_err_t getList(httpd_req_t* req) {
 }
 
 esp_err_t answerMessage(httpd_req_t* req, int idx, int from) {
+  if (from < 0) return reply(req, "400 Bad Request", "{\"error\":\"from\"}");
   if (idx < 0) return reply(req, "404 Not Found", "{\"error\":\"not_found\"}");
   if (from >= 2 && kListenOnly)
     return reply(req, "409 Conflict", "{\"error\":\"listen_only\",\"detail\":\"lecture forcee sur le bus impossible en ecoute seule ; from=0 ou 1 : valeur vue sur le bus\"}");
@@ -490,8 +503,11 @@ bool bodyInt(const char* body, const char* key, int& out) {
   p = std::strchr(p + std::strlen(pat), ':');
   if (!p) return false;
   char* end = nullptr;
+  errno = 0;
   const long v = strtol(p + 1, &end, 10);
-  if (end == p + 1) return false;
+  if (end == p + 1 || errno != 0 || v < 0 || v > 65535) return false;
+  while (*end == ' ') ++end;
+  if (*end != ',' && *end != '}') return false;
   out = static_cast<int>(v);
   return true;
 }
@@ -527,11 +543,15 @@ esp_err_t ebusByName(httpd_req_t* req) {
   const char* p = uri;
   while (*p && *p != '?' && n < 3) {
     size_t k = 0;
-    while (*p && *p != '/' && *p != '?' && k < sizeof parts[0] - 1) parts[n][k++] = *p++;
+    while (*p && *p != '/' && *p != '?') {
+      if (k == sizeof parts[0] - 1) return reply(req, "414 URI Too Long", "{\"error\":\"path\"}");
+      parts[n][k++] = *p++;
+    }
+    if (k == 0) return reply(req, "404 Not Found", "{\"error\":\"path\"}");
     ++n;
     if (*p == '/') ++p;
   }
-  if (n != 3) return reply(req, "404 Not Found", "{\"error\":\"path\"}");
+  if (n != 3 || (*p != 0 && *p != '?')) return reply(req, "404 Not Found", "{\"error\":\"path\"}");
   const bool set = std::strcmp(parts[2], "set") == 0;
   if (!set && std::strcmp(parts[2], "get") != 0)
     return reply(req, "404 Not Found", "{\"error\":\"path\"}");
@@ -552,6 +572,7 @@ esp_err_t ebusByName(httpd_req_t* req) {
 esp_err_t getValues(httpd_req_t* req) {
   constexpr int kPage = 10;
   const int from = queryInt(req, "from", 0);
+  if (from < 0) return reply(req, "400 Bad Request", "{\"error\":\"from\"}");
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   char buf[256];
@@ -562,7 +583,7 @@ esp_err_t getValues(httpd_req_t* req) {
     Guard g;
     if (s_bundle.valid()) nm = s_bundle.messageCount();
   }
-  int i = from < 0 ? 0 : from, sent = 0;
+  int i = from, sent = 0;
   for (; i < nm && sent < kPage && out.ok(); ++i) {
     Mem m{s_out, sizeof s_out, 0};
     observe::JsonOut j(s_chunk, sizeof s_chunk, &sinkMem, &m);
@@ -607,7 +628,7 @@ void defsInit() {
     ESP_LOGW(TAG, "Paquet de l'emplacement %d invalide (%s) : essai de l'autre", want,
              defs::toString(e));
     e = mapSlot(want == 0 ? 1 : 0);
-    if (e == defs::Error::ok) saveSlot(s_slot);
+    if (e == defs::Error::ok) s_persisted = saveSlot(s_slot);
   }
   if (e == defs::Error::ok)
     ESP_LOGI(TAG, "Définitions chargées : %u messages, %u circuits (emplacement %d, %u octets)",

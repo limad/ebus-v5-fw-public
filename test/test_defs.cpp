@@ -197,3 +197,22 @@ TEST_CASE("cache : mise a jour, depassement, donnees esclave") {
   c.clear();
   REQUIRE_FALSE(c.get(7, e));
 }
+
+TEST_CASE("paquet : chaine sans fin et vue forgee refusees") {
+  defs::Bundle b;
+  auto data = box();
+  // Reservoir : remplace le NUL final par un octet non nul -> refuse.
+  data[data.size() - 1] = 'x';
+  REQUIRE(b.open(data.data(), data.size(), false) == defs::Error::layout);
+  REQUIRE(b.open(box().data(), box().size()) == defs::Error::ok);
+  defs::MsgView forged = b.message(0);
+  forged.first_field = 60000;  // forge : ignore, bornes relues dans le paquet
+  forged.field_count = 200;
+  codec::ValueName vals[defs::kMaxValues];
+  defs::FieldView fv;
+  const defs::MsgView real = b.message(0);
+  REQUIRE(b.field(forged, 0, fv, vals, defs::kMaxValues));
+  REQUIRE_FALSE(b.field(forged, real.field_count, fv, vals, defs::kMaxValues));
+  forged.index = 65000;
+  REQUIRE_FALSE(b.field(forged, 0, fv, vals, defs::kMaxValues));
+}

@@ -30,6 +30,7 @@ inline constexpr uint8_t kMsgWrite = 1;
 inline constexpr uint8_t kMsgPassive = 2;
 inline constexpr size_t kMaxId = 10;     // PB SB + 8 octets
 inline constexpr size_t kMaxValues = 255;
+inline constexpr size_t kMaxFields = 32;  // champs par message (refuse au-dela)
 
 struct MsgView {
   uint16_t index = 0;
