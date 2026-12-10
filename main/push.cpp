@@ -40,7 +40,7 @@ namespace {
 
 constexpr const char* TAG = "push";
 constexpr size_t kBatch = 4096;     // corps d'un POST
-constexpr size_t kMsgMax = 1024;    // un message encode
+constexpr size_t kMsgMax = 2048;    // un message encode
 constexpr uint32_t kBackoffMin = 10, kBackoffMax = 300;
 
 struct Config {
@@ -60,6 +60,7 @@ struct Stats {
   uint32_t build_us = 0;       // decodage + JSON du dernier lot
   uint32_t build_msgs = 0;
   uint32_t max_build_us = 0;
+  uint32_t too_big = 0;        // messages trop longs pour un envoi (ignores)
   char last_err[48] = "";
 };
 
@@ -79,23 +80,27 @@ struct CfgLock {
   ~CfgLock() { xSemaphoreGive(s_mtx); }
 };
 
-// Motif avec « * », insensible a la casse.
+// Motif avec « * », insensible a la casse ; iteratif, cout borne
+// (longueur du motif x longueur du nom).
+char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 bool glob(const char* p, const char* s) {
-  while (*p) {
+  const char* star = nullptr;
+  const char* retry = nullptr;
+  while (*s) {
     if (*p == '*') {
-      ++p;
-      if (!*p) return true;
-      for (; *s; ++s)
-        if (glob(p, s)) return true;
+      star = ++p;
+      retry = s;
+    } else if (*p && lower(*p) == lower(*s)) {
+      ++p, ++s;
+    } else if (star) {
+      p = star;
+      s = ++retry;
+    } else {
       return false;
     }
-    char a = *p, b = *s;
-    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
-    if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
-    if (!b || a != b) return false;
-    ++p, ++s;
   }
-  return *s == 0;
+  while (*p == '*') ++p;
+  return *p == 0;
 }
 
 // Filtre : motifs separes par des virgules, sur « nom » ou « circuit.nom » ;
@@ -213,6 +218,7 @@ bool sendCycle(const Config& cfg, bool full, uint32_t& since) {
     j.key("bus").open('{').key("tel").num(telegrams).key("err").num(errors).close('}');
     j.key("messages").open('[');
     j.flush();
+    const size_t header_len = body.len;
     uint32_t count = 0;
     const int64_t t0 = esp_timer_get_time();
     more = false;
@@ -222,7 +228,12 @@ bool sendCycle(const Config& cfg, bool full, uint32_t& since) {
       const size_t before = cursor;
       if (!defsPushNext(m, cursor, since, full, &accept, seq_max, now)) break;
       m.flush();
-      if (!m.ok()) continue;  // message trop gros : ignore
+      if (!m.ok() || one.len + 2 > body.cap - header_len - 64) {
+        // Ne tiendrait dans aucun lot : compte et ignore (jamais de boucle).
+        CfgLock l;
+        ++s_st.too_big;
+        continue;
+      }
       if (body.len + one.len + 2 > body.cap - 64) {
         cursor = before;  // repris dans le POST suivant
         more = true;
@@ -284,8 +295,9 @@ void task(void*) {
       CfgLock l;
       cfg = s_cfg;
     }
-    const bool force = s_force.exchange(false);
     if (!cfg.enabled || !cfg.url[0] || !wifiConnected()) continue;
+    // Demande d'envoi immediat : consommee seulement quand l'envoi est tente.
+    const bool force = s_force.exchange(false);
     const uint64_t now = nowMs();
     if (!force && now < retry_at) continue;
     const bool full = force || last_full == 0 || now - last_full >= uint64_t{cfg.full_s} * 1000;
@@ -346,9 +358,10 @@ bool jsonField(const char* body, const char* key, char* out, size_t cap, bool& i
   const char* p = std::strstr(body, pat);
   if (!p) return false;
   p += std::strlen(pat);
-  while (*p == ' ') ++p;
+  auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+  while (blank(*p)) ++p;
   if (*p++ != ':') return false;
-  while (*p == ' ') ++p;
+  while (blank(*p)) ++p;
   size_t n = 0;
   if (*p == '"') {
     is_str = true;
@@ -363,7 +376,7 @@ bool jsonField(const char* body, const char* key, char* out, size_t cap, bool& i
     if (*p != '"') return false;
   } else {
     is_str = false;
-    while (*p && *p != ',' && *p != '}' && *p != ' ') {
+    while (*p && *p != ',' && *p != '}' && !blank(*p)) {
       if (n + 1 >= cap) return false;
       out[n++] = *p++;
     }
@@ -460,7 +473,7 @@ void pushStatus(observe::JsonOut& j) {
   if (st.last_ok_ms) j.num((now - st.last_ok_ms) / 1000); else j.null();
   j.key("last_ms").num(st.last_ms).key("last_bytes").num(st.last_bytes);
   j.key("build_us").num(st.build_us).key("build_msgs").num(st.build_msgs);
-  j.key("max_build_us").num(st.max_build_us);
+  j.key("max_build_us").num(st.max_build_us).key("too_big").num(st.too_big);
   j.key("last_err").str(st.last_err);
   j.key("stack_free");
   if (s_task) j.num(static_cast<uint32_t>(uxTaskGetStackHighWaterMark(s_task))); else j.null();

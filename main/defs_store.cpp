@@ -23,6 +23,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_partition.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
@@ -61,13 +62,19 @@ std::atomic<uint32_t> s_skipped{0};  // mises a jour sautees (verrou pris), hors
 bool s_upload_busy = false;
 bool s_persisted = true;  // choix de l'emplacement bien enregistre en NVS
 
+std::atomic<uint32_t> s_hold_max_us{0};  // plus longue detention du verrou
+
 struct Guard {
   explicit Guard(TickType_t wait = portMAX_DELAY)
-      : ok(xSemaphoreTake(s_mtx, wait) == pdTRUE) {}
+      : ok(xSemaphoreTake(s_mtx, wait) == pdTRUE), t0(esp_timer_get_time()) {}
   ~Guard() {
-    if (ok) xSemaphoreGive(s_mtx);
+    if (!ok) return;
+    const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - t0);
+    xSemaphoreGive(s_mtx);
+    if (us > s_hold_max_us.load()) s_hold_max_us = us;
   }
   bool ok;
+  int64_t t0;
 };
 
 uint32_t le32(const uint8_t* p) {
