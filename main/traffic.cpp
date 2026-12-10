@@ -125,7 +125,7 @@ esp_err_t getTraffic(httpd_req_t* req) {
   j.key("overflow").num(h.overflow).key("overflow_key");
   if (h.overflow) j.hex(h.overflow_key, 5); else j.null();
   j.key("buckets_s").open('[');
-  for (uint32_t b : observe::kTrafficBucketS) j.num(b);
+  for (uint32_t b : observe::kTrafficBucketS) j.item().num(b);
   j.close(']');
   j.key("capacity").num(static_cast<uint32_t>(observe::kTrafficCap));
   j.key("saved").open('{').key("age_s");
@@ -162,11 +162,12 @@ esp_err_t getTraffic(httpd_req_t* req) {
       j.key("max_ms").num(e.max_dt_ms);
     }
     j.key("hist").open('[');
-    for (uint32_t c : e.hist) j.num(c);
+    for (uint32_t c : e.hist) j.item().num(c);
     j.close(']').key("gaps").open('[');
     for (const auto& g : e.gaps) {
       if (g.ms == 0) break;
-      j.open('[').num(g.ms);
+      j.open('[').item().num(g.ms);
+      j.item();
       optEpoch(j, g.end_s);
       j.close(']');
     }
