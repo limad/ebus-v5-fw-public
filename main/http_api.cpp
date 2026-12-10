@@ -106,6 +106,9 @@ size_t s_route_count = 0;
 
 esp_err_t dispatch(httpd_req_t* req) {
   const Route* r = static_cast<const Route*>(req->user_ctx);
+  // Annonce la fermeture : un client (curl_multi de jeebusd) ne doit pas
+  // reutiliser la connexion pour la requete suivante.
+  httpd_resp_set_hdr(req, "Connection", "close");
   const esp_err_t e = r->fn(req);
   httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
   return e;
