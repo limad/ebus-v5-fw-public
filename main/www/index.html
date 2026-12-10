@@ -49,7 +49,7 @@ small{color:var(--mute)}
 </head>
 <body>
 <header><b>ebus-v5</b><span id="ver"></span><span id="conn" class="mute"></span>
-<nav><a href="#etat">État</a><a href="#bus">Bus</a><a href="#messages">Messages</a><a href="#journal">Journal</a><a href="#fichiers">Fichiers</a><a href="#maintenance">Maintenance</a></nav></header>
+<nav><a href="#etat">État</a><a href="#bus">Bus</a><a href="#trafic">Trafic</a><a href="#messages">Messages</a><a href="#journal">Journal</a><a href="#fichiers">Fichiers</a><a href="#maintenance">Maintenance</a></nav></header>
 <main id="main"></main>
 <script>
 "use strict";
@@ -121,6 +121,38 @@ async function pageBus(){
     try{const d=await api("/seen");now=d.now_ms;info=`${d.total} télégrammes`+(d.overflow?` · ${d.overflow} hors table`:"");
       rows=d.entries.map(e=>{const h=e.master;return{qq:h.slice(0,2),zz:h.slice(2,4),pbsb:h.slice(4,6)+" "+h.slice(6,8),data:h.slice(10),slave:e.slave.slice(2),count:e.count,last:e.last_ms}});draw()}catch(e){$("#bsum").textContent="injoignable"}
   });
+}
+
+/* ---- Trafic (mesures M4/M5) ---- */
+const MSGN={"b510":"SetMode","b511":"état","b512":"pompe/ordres","b516":"énergie","b503":"erreurs","b504":"date/heure","b519":"données","b505":"programme","0700":"heure","0704":"identification","b509:0d":"lecture registre","b509:0e":"écriture registre","b524:02":"lecture","b524:01":"écriture"};
+const msgName=e=>{const k=e.id+(e.op?":"+e.op:"");return MSGN[k]||MSGN[e.id]||""};
+const sdur=ms=>ms==null?"—":ms<60000?(ms/1000).toFixed(ms<10000?1:0)+" s":ms<3600000?(ms/60000).toFixed(1)+" min":(ms/3600000).toFixed(1)+" h";
+const hm=s=>s?new Date(s*1000).toLocaleString("fr-FR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):"?";
+let trSort={k:"qq",d:1};
+async function pageTrafic(){
+  const m=$("#main");
+  m.innerHTML=`<div class="bar"><button id="tcp" title="Copier le tableau (texte tabulé)">Copier</button><button id="trz" title="Recommencer les mesures (jeton exigé)">Remettre à zéro</button><span id="tsum" class="mute"></span></div>
+  <p class="mute" style="margin:0 0 8px">Qui parle sur le bus, à quel rythme, avec quels trous (mesures M4/M5 du secours). Un intervalle ne se mesure qu’entre deux occurrences d’un même démarrage du v5 ; les compteurs survivent aux redémarrages.</p>
+  <div class="tbl"><table><thead><tr><th data-k="qq">De</th><th data-k="zz">Vers</th><th data-k="msg">Message</th><th data-k="count">Nb</th><th data-k="errs">Err.</th><th data-k="min">Intervalle min</th><th data-k="avg">moyen</th><th data-k="max">max</th><th>Plus grands trous (fin)</th><th data-k="age">Vu il y a</th></tr></thead><tbody id="tt"></tbody></table></div>`;
+  let rows=[],d=null;
+  m.querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{const k=th.dataset.k;trSort=trSort.k===k?{k,d:-trSort.d}:{k,d:["qq","zz","msg"].includes(k)?1:-1};draw()});
+  const line=r=>[r.qq,r.zz,r.id+(r.op?" "+r.op:""),r.count,r.errs,r.min,r.avg,r.max,r.gaps.map(g=>g[0]).join(" "),r.age];
+  $("#tcp").onclick=async e=>{const t=["De\tVers\tMessage\tNb\tErr\tmin_ms\tmoy_ms\tmax_ms\ttrous_ms\tvu_il_y_a_s",...rows.map(r=>line(r).join("\t"))].join("\n");flash(e.target,await copyText(t)?"Copié":"Échec")};
+  $("#trz").onclick=async e=>{if(!tok()){flash(e.target,"jeton ?");return}if(!confirm("Remettre à zéro les mesures de trafic ?"))return;
+    try{await api("/traffic/reset",{method:"POST",headers:{"Authorization":"Bearer "+tok(),"Content-Type":"application/json"},body:"{}"});flash(e.target,"Fait");load()}catch(x){flash(e.target,x.status===401?"jeton refusé":"Échec")}};
+  function draw(){
+    const l=rows.slice().sort((a,b)=>{const x=a[trSort.k],y=b[trSort.k];return((x??-1)<(y??-1)?-1:(x??-1)>(y??-1)?1:0)*trSort.d});
+    $("#tt").innerHTML=l.map(r=>`<tr${r.count===0?' class="mute"':""}><td>${who(r.qq)}</td><td>${who(r.zz)}</td><td><span class="hex">${r.id}${r.op?" "+r.op:""}</span> <small>${esc(r.msg)}</small></td><td class="n">${r.count}</td><td class="n">${r.errs?`<span class="warn">${r.errs}</span>`:0}</td><td class="n">${sdur(r.min)}</td><td class="n">${sdur(r.avg)}</td><td class="n">${sdur(r.max)}</td><td>${r.gaps.map(g=>`${sdur(g[0])} <small class="mute">${hm(g[1])}</small>`).join(", ")||"—"}</td><td class="n">${r.age==null?`<small class="mute">${hm(r.last)}</small>`:dur(r.age)}</td></tr>`).join("");
+  }
+  async function load(){
+    try{d=await api("/traffic");
+      rows=d.entries.map(e=>({qq:e.qq,zz:e.zz,id:e.id,op:e.op,msg:msgName(e),count:e.count,errs:e.errs,min:e.min_ms,avg:e.avg_ms,max:e.max_ms,gaps:e.gaps,age:e.last_age_s,last:e.last}));
+      const masters=[...new Set(d.entries.filter(e=>e.count>0).map(e=>e.qq))];
+      const sv=d.saved||{};
+      $("#tsum").innerHTML=`depuis ${d.since?dt(d.since):"?"} · observé ${dur(d.observed_s)} · ${d.boots} démarrage(s) · maîtres : ${masters.map(q=>ADDR[q]?`${q} (${ADDR[q]})`:q).join(", ")||"—"}`+(d.overflow?` · <span class="warn">${d.overflow} hors table</span>`:"")+` · sauvegardé ${sv.age_s==null?"pas encore":"il y a "+dur(sv.age_s)}`+(sv.failures?` <span class="err">${sv.failures} échec(s) ${esc(sv.err)}</span>`:"");
+      draw()}catch(e){$("#tsum").textContent="injoignable"}
+  }
+  every(10000,load);
 }
 
 /* ---- Journal ---- */
@@ -293,7 +325,7 @@ function pageFichiers(){
   $("#drb").onclick=async()=>{if(!confirm("Revenir au paquet précédent ?"))return;$("#drm").textContent="…";
     try{show(await api("/defs/rollback",{method:"POST",headers:{"Authorization":"Bearer "+tok(),"Content-Type":"application/json"},body:"{}"}));$("#drm").innerHTML='<span class="ok">paquet précédent actif</span>'}catch(e){$("#drm").innerHTML=`<span class="err">refusé : ${esc(DEFERR[e.code]||e.message)}</span>`}};
 }
-const PAGES={etat:pageEtat,bus:pageBus,messages:pageMessages,journal:pageJournal,fichiers:pageFichiers,maintenance:pageMaintenance};
+const PAGES={etat:pageEtat,bus:pageBus,trafic:pageTrafic,messages:pageMessages,journal:pageJournal,fichiers:pageFichiers,maintenance:pageMaintenance};
 function route(){const p=(location.hash||"#etat").slice(1);const f=PAGES[p]||pageEtat;document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.getAttribute("href")==="#"+(PAGES[p]?p:"etat")));clearInterval(timer);$("#main").innerHTML="";f()}
 addEventListener("hashchange",route);refreshStatus();route();
 </script>

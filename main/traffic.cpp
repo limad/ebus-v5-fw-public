@@ -75,7 +75,7 @@ void onShutdown() {
 // Anti-CSRF, comme /api/v1/log/clear : un formulaire ne peut pas envoyer
 // ce type sans requete preliminaire CORS.
 bool jsonRequest(httpd_req_t* req) {
-  char ct[32];
+  char ct[40];
   return httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof ct) == ESP_OK &&
          std::strncmp(ct, "application/json", 16) == 0;
 }
