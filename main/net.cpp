@@ -9,6 +9,7 @@
 #include "esp_console.h"
 #include "esp_event.h"
 #include "esp_log.h"
+#include "sdkconfig.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_system.h"
@@ -231,6 +232,22 @@ void netStart() {
   ESP_ERROR_CHECK(esp_wifi_start());
 }
 
+#if !CONFIG_EBUS_V5_LISTEN_ONLY
+int cmdTx(int argc, char** argv) {
+  if (argc == 2 && std::strcmp(argv[1], "off") == 0) {
+    txOff("arrêt demandé sur la console");
+    printf("emission relachee\n");
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "clear") == 0) {
+    printf(txClearFault() ? "defaut leve\n" : "aucun defaut\n");
+    return 0;
+  }
+  printf("usage : tx off | tx clear\n");
+  return 1;
+}
+#endif
+
 int cmdAccess(int argc, char** argv) {
   if (argc == 2 && std::strcmp(argv[1], "clear") == 0) {
     accessClear();
@@ -264,6 +281,11 @@ void consoleStart() {
       {.command = "access", .help = "access clear : ouvre l'API a tout le reseau",
        .hint = nullptr, .func = &cmdAccess, .argtable = nullptr,
        .func_w_context = nullptr, .context = nullptr},
+#if !CONFIG_EBUS_V5_LISTEN_ONLY
+      {.command = "tx", .help = "tx off : relache l'emission | tx clear : leve le defaut",
+       .hint = nullptr, .func = &cmdTx, .argtable = nullptr,
+       .func_w_context = nullptr, .context = nullptr},
+#endif
       {.command = "reboot", .help = "redemarrer", .hint = nullptr,
        .func = &cmdReboot, .argtable = nullptr, .func_w_context = nullptr,
        .context = nullptr},

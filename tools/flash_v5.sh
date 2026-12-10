@@ -69,11 +69,18 @@ case "$cmd" in
     # pointer ota_1 ; on revient a ota_0 avec l'image signee (l'application
     # en marche verifie les suivantes avec sa propre cle : elle doit l'etre).
     # esptool direct par la ROM : le stub echoue sur ce v5.
-    dev="$(port)"; b=build-listen_only
-    grep -q "^CONFIG_EBUS_V5_LISTEN_ONLY=y" "$ROOT/$b/sdkconfig" || {
-      echo "$b n'est pas LISTEN_ONLY : refuse" >&2; exit 3; }
+    # « update normal » (E5) : variante qui peut emettre, TX relache au
+    # demarrage ; le reseau la refuse depuis une ecoute seule, d'ou l'USB.
+    dev="$(port)"; v="${2:-listen_only}"; b="build-$v"
+    case "$v" in
+      listen_only) grep -q "^CONFIG_EBUS_V5_LISTEN_ONLY=y" "$ROOT/$b/sdkconfig" || {
+        echo "$b n'est pas LISTEN_ONLY : refuse" >&2; exit 3; } ;;
+      normal) grep -q "^# CONFIG_EBUS_V5_LISTEN_ONLY is not set" "$ROOT/$b/sdkconfig" || {
+        echo "$b n'est pas la variante normale : refuse" >&2; exit 3; } ;;
+      *) echo "variante inconnue : $v" >&2; exit 2 ;;
+    esac
     [ -f "$ROOT/$b/ebus-v5-fw-signed.bin" ] || {
-      echo "image signee absente : tools/build_fw.sh listen_only (cle keys/)" >&2; exit 3; }
+      echo "image signee absente : tools/build_fw.sh $v (cle keys/)" >&2; exit 3; }
     run "$dev" esptool --chip esp32c3 --port "$dev" --no-stub write-flash \
       --flash-mode dio --flash-freq 80m --flash-size 4MB \
       0x0 $b/bootloader/bootloader.bin \
@@ -102,6 +109,19 @@ print(out.replace(t, "<jeton>"))
     run "$dev" esptool --port "$dev" write-flash 0 "/project/${img#"$ROOT"/}" ;;
   monitor)
     dev="$(port)"; run "$dev" idf.py -B build-listen_only -p "$dev" monitor ;;
+  bootlog)
+    # Redemarre le v5 (RTS) et garde ses ${2:-12} premieres secondes de console
+    # (E5 : ligne « UART %d on TX=..(inv) » du firmware d'origine).
+    dev="$(port)"
+    run "$dev" python3 -c '
+import serial, sys, time
+s = serial.Serial(sys.argv[1], 115200, timeout=0.2)
+s.dtr = False; s.rts = True; time.sleep(0.2); s.rts = False
+end = time.time() + float(sys.argv[2]); out = b""
+while time.time() < end:
+    out += s.read(4096)
+sys.stdout.write(out.decode(errors="replace"))
+' "$dev" "${2:-12}" ;;
   *)
-    echo "usage : $0 info|backup|listen_only|update|token|monitor|restore FICHIER" >&2; exit 1 ;;
+    echo "usage : $0 info|backup|listen_only|update [normal]|token|monitor|bootlog [SECONDES]|restore FICHIER" >&2; exit 1 ;;
 esac

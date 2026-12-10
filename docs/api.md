@@ -59,6 +59,25 @@ Réponse d'un message : `{name, circuit, f, e, write, passive, zz, id, fields:[{
 | `PUT /log/level`, `POST /log/clear` | journal (`Content-Type: application/json` exigé) |
 | `POST /ota`, `POST /reboot` | mise à jour signée, redémarrage |
 
+## Émission, lectures seulement (variante normale, E5)
+
+Absente de la variante écoute seule (`/status` n'a alors pas de clé `ebus.tx`). Au démarrage, TX (IO10) n'est jamais routé : le v5 n'émet rien tant qu'on ne l'active pas, et chaque redémarrage le relâche.
+
+| Requête | Rôle |
+|---|---|
+| `GET /tx` | `{available, state: off\|on\|fault, invert: null\|bool, fault, probes, sent, ok, failed, refused}` (aussi dans `/status`, `ebus.tx`) |
+| `PUT /tx` `{"invert":true}` | règle la polarité de TX (NVS) ; refusé pendant l'émission. Sans polarité connue, l'activation est refusée (409 `polarity_unknown`) |
+| `PUT /tx` `{"enable":true}` | sonde puis active : juste après un SYN, TX est routé, puis la ligne est surveillée 6 ms. Dominante plus de 4,5 ms (plus long qu'un octet `00`) : TX relâché, état `fault` gardé en NVS, 409 `held_low`. Autres refus 409 : `fault`, `no_signal`, `no_syn`, `busy` |
+| `PUT /tx` `{"enable":false}` | relâche TX |
+| `PUT /tx` `{"clear_fault":true}` | lève le défaut (aussi `tx clear` sur la console USB ; `tx off` y relâche TX) |
+| `POST /bus/send` `{"hex":"08 b5 09 03 0d 29 00"}` | une lecture `ZZ PB SB NN DD…` (sans QQ ni CRC), notre adresse maître est 37. Réponse `{ok, attempts, error, master, slave}` (200, ou 502 si le bus a échoué, 504 sans résultat en 3 s) |
+
+- **Lectures permises**, vers 08 seulement (403 `refused` sinon, avec `reason`) : `07 04` (identification), `B5 09 0D…` (registre), `B5 11 xx` (état), `B5 04 xx` (données de fonctionnement), `B5 16 10…` (énergie). Aucune écriture (`B5 09 0E`, `B5 10`…).
+- **Une lecture à la fois**, 5 par seconde au plus (429 `busy` ou `rate`).
+- **Surveillance** pendant que TX est routé : ligne dominante plus de 15 ms → TX relâché et état `fault`.
+- Le v5 ne répond jamais à ce qui lui est adressé (37/3C) : ni ACK, ni réponse, ni SYN.
+- `Content-Type: application/json` et jeton exigés pour `PUT /tx` et `POST /bus/send`.
+
 ## Envoi vers Jeedom (push)
 
 Une tâche de basse priorité (sous le bus) envoie :

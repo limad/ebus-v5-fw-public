@@ -18,8 +18,9 @@ if [ "$action" = reboot ]; then
   curl -sS -m 10 -X POST -H "$auth" "$URL/api/v1/reboot"; echo
   exit 0
 fi
-img="$ROOT/build-listen_only/ebus-v5-fw-signed.bin"
-[ -f "$img" ] || { echo "image signee absente : tools/build_fw.sh listen_only" >&2; exit 3; }
+variant="${VARIANT:-listen_only}"
+img="$ROOT/build-$variant/ebus-v5-fw-signed.bin"
+[ -f "$img" ] || { echo "image signee absente : tools/build_fw.sh $variant" >&2; exit 3; }
 want="$(python3 -I -c 'import sys; d=open(sys.argv[1],"rb").read(); print(d[48:80].split(b"\0")[0].decode())' "$img")"
 echo "envoi de $want ($(stat -c %s "$img") octets) a $URL"
 curl -sS -m 300 --fail-with-body -X POST -H "$auth" \

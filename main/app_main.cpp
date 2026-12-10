@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // E1 : LISTEN_ONLY ecoute le bus, tient la table /seen et fait tourner
 // l'automate de secours en simulation (journal seulement) ; Wi-Fi station,
-// console USB et API HTTP en lecture seule. La variante normale compile le
-// chemin d'emission mais ne demarre pas le bus : rien ne peut emettre.
+// console USB et API HTTP en lecture seule.
+// E5 : la variante normale ecoute de meme, avec notre adresse maitre et sans
+// jamais repondre quand on l'adresse ; TX reste relache (non route) jusqu'a
+// une activation par l'API, sous garde (tx.cpp), pour des lectures seulement.
 #include <atomic>
 #include <cinttypes>
 #include <ctime>
@@ -40,12 +42,6 @@ namespace {
 constexpr const char* TAG = "ebus-v5";
 constexpr uint8_t kOwn = 0x37;  // notre adresse maitre (03, 10, 31 prises)
 constexpr UBaseType_t kQueueLen = 32;
-#if CONFIG_EBUS_V5_LISTEN_ONLY
-constexpr bool kListenOnly = true;
-#else
-constexpr bool kListenOnly = false;
-#endif
-
 #if CONFIG_EBUS_V5_LED_ACTIVE_LOW
 constexpr bool kLedActiveLow = true;
 #else
@@ -94,10 +90,12 @@ struct EspRandom : rescue::Random {
   uint32_t next() override { return esp_random(); }
 };
 
-#if CONFIG_EBUS_V5_LISTEN_ONLY
 // Tache bus de la bibliotheque, pile de 3 Ko : copie dans la file, rien
 // d'autre (ni journal, ni allocation, ni attente).
 void onProtocol(const ebus::ProtocolInfo& info) {
+#if !CONFIG_EBUS_V5_LISTEN_ONLY
+  app::txOnProtocol(info);  // resultat d'une de nos lectures
+#endif
   const glue::Event ev = glue::fromProtocolInfo(info);
   if (ev.kind == glue::Event::Kind::ignore && !ev.observed &&
       !ev.counts_as_error)
@@ -155,8 +153,12 @@ bool rxInverted(uint32_t low_permille) {
 
 bool startListening(ebus::Controller& controller, bool rx_invert) {
   ebus::EbusConfig cfg;
+#if CONFIG_EBUS_V5_LISTEN_ONLY
   cfg.runtime.address = 0xff;  // aucune adresse utile : on n'emet pas
   // (esclave associe 0x04 : absent de ce bus, cf. ebusctl info)
+#else
+  cfg.runtime.address = kOwn;  // pour nos lectures ; jamais de reponse
+#endif
   // Explicite : la bibliotheque filtre les rappels d'erreur sous ce niveau,
   // et les B510 en echec arrivent par des erreurs.
   cfg.runtime.log_level = ebus::LogLevel::error;
@@ -166,11 +168,17 @@ bool startListening(ebus::Controller& controller, bool rx_invert) {
   cfg.runtime.network.enable_server = false;
   cfg.bus.uart_port = UART_NUM_1;  // UART0 = IO20/21, les LED du v5
   cfg.bus.rx_pin = CONFIG_EBUS_V5_RX_GPIO;
-  cfg.bus.tx_pin = CONFIG_EBUS_V5_TX_GPIO;  // jamais route (correctif RX seul)
+  // Ecoute seule : jamais route (0001). Normale : route seulement par
+  // Controller::routeTx (0005, tx.cpp).
+  cfg.bus.tx_pin = CONFIG_EBUS_V5_TX_GPIO;
   cfg.bus.rx_invert = rx_invert;  // correctif 0003
   cfg.bus.timer_group = 1;
   cfg.bus.timer_idx = 0;
   if (!controller.configure(cfg)) return false;
+#if !CONFIG_EBUS_V5_LISTEN_ONLY
+  // Adresse 37/3C : on observe ce qui nous est adresse sans ACK ni reponse.
+  controller.setReactive(false);
+#endif
   // Le Delegate de la bibliotheque prend un objet appelable, pas un
   // pointeur de fonction : lambdas sans capture.
   controller.setProtocolCallback(
@@ -179,7 +187,6 @@ bool startListening(ebus::Controller& controller, bool rx_invert) {
       [](const ebus::BusEventInfo& info) { onTrace(info); });
   return controller.start();
 }
-#endif
 
 const char* addrName(uint8_t a) {
   switch (a) {
@@ -283,6 +290,7 @@ Shared& shared() { return s_shared; }
 uint32_t droppedEvents() { return s_dropped.load(); }
 const ebus::Controller* controller() { return s_controller; }
 uint64_t nowMs() { return static_cast<uint64_t>(esp_timer_get_time() / 1000); }
+uint64_t lastSynMs() { return s_last_syn_ms.load(); }
 bool synRecent(uint64_t now_ms) {
   const uint64_t syn = s_last_syn_ms.load();
   return syn != 0 && now_ms - syn < 1000;
@@ -290,13 +298,16 @@ bool synRecent(uint64_t now_ms) {
 }  // namespace app
 
 extern "C" void app_main() {
+#if !CONFIG_EBUS_V5_LISTEN_ONLY
+  app::txCapturePin();  // etat de reset de IO10, avant tout
+#endif
   app::logInit();
 #if CONFIG_EBUS_V5_LISTEN_ONLY
   ESP_LOGI(TAG, "ebus-v5-fw %s, variante écoute seule : réception sur IO%d, émission impossible (TX non configuré)",
            esp_app_get_description()->version, CONFIG_EBUS_V5_RX_GPIO);
 #else
-  ESP_LOGW(TAG, "ebus-v5-fw %s, variante normale : bus non démarré dans cette version",
-           esp_app_get_description()->version);
+  ESP_LOGW(TAG, "ebus-v5-fw %s, variante émission : réception sur IO%d, TX (IO%d) relâché jusqu'à une activation par l'API, lectures seulement",
+           esp_app_get_description()->version, CONFIG_EBUS_V5_RX_GPIO, CONFIG_EBUS_V5_TX_GPIO);
 #endif
   ledInit();
   static StaticSemaphore_t mtx_buf;
@@ -313,7 +324,6 @@ extern "C" void app_main() {
   params.simulation = true;
   static rescue::Rescue rescue(params, rng, nowMs());
 
-#if CONFIG_EBUS_V5_LISTEN_ONLY
   const uint32_t rx_low = sampleRxLowPermille(400);
   const bool rx_inv = rxInverted(rx_low);
   ESP_LOGI(TAG, "Ligne RX (IO%d) au niveau bas %" PRIu32 " ‰ du temps avant l'écoute : polarité %s",
@@ -333,13 +343,15 @@ extern "C" void app_main() {
   } else {
     ESP_LOGE(TAG, "Écoute du bus impossible à démarrer : aucun télégramme ne sera reçu");
   }
-#endif
   // Reseau apres le bus : la bibliotheque installe le service d'interruptions
   // GPIO elle-meme.
   app::netStart();
   app::defsInit();
   app::trafficInit();
   app::accessInit();
+#if !CONFIG_EBUS_V5_LISTEN_ONLY
+  app::txInit(s_controller ? &controller : nullptr, rx_inv);
+#endif
   app::httpStart();
   app::pushStart();
   app::consoleStart();
@@ -455,7 +467,7 @@ extern "C" void app_main() {
         app::Lock l;
         started = s_shared.bus_started && s_shared.lib_threads_ok;
       }
-      app::otaBootTick(now, started || !kListenOnly);
+      app::otaBootTick(now, started);
     }
     const uint64_t syn = s_last_syn_ms.load();
     if (syn != 0) rescue.onSyn(syn);

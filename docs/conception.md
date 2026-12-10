@@ -283,6 +283,14 @@ Une capacité d'émission par étape. Chaque étape a un critère de passage mes
 | **E10** | Secours **armé**, en ta présence, avec des critères d'arrêt immédiat fixés d'avance : MiGo débranché ; on vérifie `Status05.flowtempset`, d.21 et d.05, puis on rebranche le MiGo, qui doit nous faire taire. Essai de durée ensuite | oui | consigne réellement appliquée, et retour au silence devant le MiGo et le PHP |
 | plus tard | MQTT, découverte Home Assistant, pages web, pont « enhanced » pour un ebusd distant (la bibliothèque le permet déjà) | — | — |
 
+**E5 sans banc (choix du 2026-12-10)** : pas de résistance ni d'analyseur pour E3-E4. À la place :
+1. polarité de TX lue sur le firmware d'origine, v5 en USB à la box : sauvegarde complète de la flash, firmware d'origine, ligne « UART … TX=10(inv) » de sa console (`tools/flash_v5.sh bootlog`), puis notre flash restaurée telle quelle (NVS et mesures M4/M5 comprises) ;
+2. **sonde gardée** sur le vrai bus, en ta présence : TX routé juste après un SYN, ligne surveillée 6 ms, relâché et verrouillé en défaut si elle reste dominante plus de 4,5 ms. Dans le pire cas (polarité fausse), le bus est tenu bas au plus ~5 ms une seule fois, ce qui abîme au plus un télégramme, que son émetteur répète ;
+3. pendant l'émission, surveillance de la ligne toutes les 1 ms (défaut au-delà de 15 ms dominante) ;
+4. `07 04` vers 08, puis quelques lectures `B5 09 0D`, puis 24 h à faible cadence en comptant les erreurs vues par la box.
+
+Code : correctif `patches/0005-tx-garde.patch` (TX jamais routé à la configuration, `routeTx`, adresse propre sans réaction), `components/observe/txguard` (lectures permises, seuils, testés sur PC), `main/tx.cpp` (API `/api/v1/tx` et `/api/v1/bus/send`, `docs/api.md`).
+
 Taille estimée du code à nous : 3 000 à 4 000 lignes de C++, plus environ 300 lignes de Python pour `ebusd2bundle`. Le reste vient de `yuhu-/ebus` (fixée à un commit) et d'ESP-IDF. Ce chiffre mesure le périmètre, pas un objectif : le niveau 0 (bus et secours) reste isolé et court, pour pouvoir être relu en entier.
 
 ## 11. Décisions à prendre

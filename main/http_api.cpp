@@ -35,6 +35,9 @@ void defsRegister(httpd_handle_t server);  // defs_store.cpp
 void pushRegister(httpd_handle_t server);  // push.cpp
 void trafficRegister(httpd_handle_t server);  // traffic.cpp
 void accessRegister(httpd_handle_t server);   // access.cpp
+#if !CONFIG_EBUS_V5_LISTEN_ONLY
+void txRegister(httpd_handle_t server);       // tx.cpp
+#endif
 namespace {
 
 constexpr const char* TAG = "http";
@@ -209,6 +212,10 @@ esp_err_t getStatus(httpd_req_t* req) {
   j.key("level").num(static_cast<uint32_t>(rx_lvl)).key("glitch_filter");
   accessStatus(j);
   j.close('}');
+#if !CONFIG_EBUS_V5_LISTEN_ONLY
+  j.key("tx");
+  txStatus(j);
+#endif
   j.close('}');
   const esp_partition_t* run = esp_ota_get_running_partition();
   j.key("ota").open('{').key("partition").str(run ? run->label : "?");
@@ -477,6 +484,9 @@ void httpStart() {
   pushRegister(server);
   trafficRegister(server);
   accessRegister(server);
+#if !CONFIG_EBUS_V5_LISTEN_ONLY
+  txRegister(server);
+#endif
   ESP_LOGI(TAG, "Interface web et API sur le port %d (mise à jour et redémarrage protégés par jeton)",
            cfg.server_port);
 }

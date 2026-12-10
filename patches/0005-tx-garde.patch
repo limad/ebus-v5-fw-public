@@ -1,0 +1,226 @@
+--- a/include/ebus/controller.hpp
++++ b/include/ebus/controller.hpp
+@@ -93,6 +93,19 @@
+   void setSystemResponse(bool enable);
+ 
+   /**
++   * @brief ebus-v5-fw 0005: when false, telegrams addressed to our master or
++   * slave address are only observed (no ACK, no answer, no SYN written).
++   */
++  void setReactive(bool enable);
++
++  /**
++   * @brief ebus-v5-fw 0005: routes the UART TX pin with the given polarity
++   * (enable) or releases it. While released, no byte reaches the bus.
++   * @return false if the platform refused (always for a RX-only build).
++   */
++  bool routeTx(bool enable, bool invert);
++
++  /**
+    * @brief Sets the timing window for arbitration in microseconds.
+    */
+   void setWindow(const uint16_t& window_us);
+--- a/src/ebus/app/controller.cpp
++++ b/src/ebus/app/controller.cpp
+@@ -69,6 +69,7 @@
+ 
+   std::atomic<LogLevel> log_level_{LogLevel::error};
+   std::atomic<uint8_t> address_{0xff};
++  std::atomic<bool> reactive_{true};  // ebus-v5-fw 0005
+ 
+   mutable detail::platform::RecursiveMutex
+       config_mutex_;  // Protects config_ and related members
+@@ -245,6 +246,20 @@
+   config_.runtime.system_response = enable;
+ }
+ 
++void Controller::setReactive(bool enable) {
++  detail::platform::LockGuard<detail::platform::RecursiveMutex> lock(
++      impl_->config_mutex_);
++  impl_->reactive_.store(enable);
++  if (impl_->handler_) impl_->handler_->setReactive(enable);
++}
++
++bool Controller::routeTx(bool enable, bool invert) {
++  detail::platform::LockGuard<detail::platform::RecursiveMutex> lock(
++      impl_->config_mutex_);
++  if (!impl_->bus_) return !enable;
++  return impl_->bus_->routeTx(enable, invert);
++}
++
+ void Controller::setWindow(const uint16_t& window_us) {
+   detail::platform::LockGuard<detail::platform::RecursiveMutex> lock(
+       impl_->config_mutex_);
+@@ -689,6 +704,7 @@
+                                                  bus_.get(), request_.get(),
+                                                  bus_monitor_.get());
+   }
++  handler_->setReactive(reactive_.load());  // ebus-v5-fw 0005
+ 
+   // -- 4. Scheduler --
+   if (!scheduler_) {
+--- a/src/ebus/core/handler.cpp
++++ b/src/ebus/core/handler.cpp
+@@ -311,10 +311,12 @@
+           if (bus_monitor_)
+             bus_monitor_->updateHandler([](auto& m) { m.messages_passive++; });
+           callPassiveReset();
+-        } else if (passive_master_[1] == source_address_) {
++        } else if (reactive_.load() &&
++                   passive_master_[1] == source_address_) {
+           callWrite(Symbols::ack);
+           transitionTo(HandlerState::reactive_send_master_positive_acknowledge);
+-        } else if (passive_master_[1] == target_address_) {
++        } else if (reactive_.load() &&
++                   passive_master_[1] == target_address_) {
+           passive_slave_.clear();
+           callOnReactive(passive_telegram_.getMaster(),
+                          passive_slave_);  // slave_response is modified here
+@@ -351,8 +353,8 @@
+           transitionTo(HandlerState::passive_receive_master_acknowledge);
+         }
+       } else {
+-        if (passive_master_[1] == source_address_ ||
+-            passive_master_[1] == target_address_) {
++        if (reactive_.load() && (passive_master_[1] == source_address_ ||
++                                 passive_master_[1] == target_address_)) {
+           if (bus_monitor_) {
+             bus_monitor_->updateHandler([](auto& m) { m.error_reactive++; });
+             if (isDeliberateSilence(
+--- a/src/ebus/core/handler.hpp
++++ b/src/ebus/core/handler.hpp
+@@ -5,6 +5,8 @@
+ 
+ #pragma once
+ 
++#include <atomic>
++
+ #include <chrono>
+ #include <ebus/callbacks.hpp>
+ #include <ebus/detail/delegate.hpp>
+@@ -32,6 +34,7 @@
+   Handler(uint8_t source_address, platform::Bus* bus, Request* request,
+           BusMonitor* bus_monitor);
+   void reset();
++  void setReactive(bool enable) { reactive_.store(enable); }
+ 
+   // Configuration
+   void setSourceAddress(uint8_t source_address);
+@@ -71,6 +74,8 @@
+ 
+   uint8_t source_address_ = 0;
+   uint8_t target_address_ = 0;
++  // ebus-v5-fw 0005: false = never ACK/answer telegrams addressed to us.
++  std::atomic<bool> reactive_{true};
+ 
+   Delegate<void()> won_callback_ = nullptr;
+   Delegate<void()> lost_callback_ = nullptr;
+--- a/src/ebus/platform/esp/bus_esp.cpp
++++ b/src/ebus/platform/esp/bus_esp.cpp
+@@ -17,6 +17,10 @@
+ #include "core/request.hpp"
+ #include "driver/gpio.h"
+ #include "esp_clk_tree.h"
++#include <atomic>
++
++#include "esp_rom_gpio.h"
++#include "soc/gpio_sig_map.h"
+ #include "platform/system.hpp"
+ #include "utils/logger.hpp"
+ 
+@@ -31,12 +35,20 @@
+ namespace ebus::detail::platform {
+ 
+ namespace {
++#if !EBUS_ESP_RX_ONLY
++// ebus-v5-fw 0005: TX gate. The UART TX signal is routed to its pin only by
++// BusEsp::routeTx(true, ...); until then (and after routeTx(false)) every
++// FIFO write is dropped here, ISR writes included.
++std::atomic<bool> s_tx_open{false};
++#endif
++
+ [[gnu::always_inline]] inline void txFifoWrite(uart_dev_t* hw,
+                                                const uint8_t* byte) {
+ #if EBUS_ESP_RX_ONLY
+   (void)hw;
+   (void)byte;
+ #else
++  if (!s_tx_open.load(std::memory_order_acquire)) return;
+   uart_ll_write_txfifo(hw, byte, 1);
+ #endif
+ }
+@@ -362,7 +374,8 @@
+   ESP_ERROR_CHECK(uart_set_pin(uart_port_num_, UART_PIN_NO_CHANGE, rx_pin_,
+                                UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+ #else
+-  ESP_ERROR_CHECK(uart_set_pin(uart_port_num_, tx_pin_, rx_pin_,
++  // ebus-v5-fw 0005: TX is not routed at start either; see routeTx().
++  ESP_ERROR_CHECK(uart_set_pin(uart_port_num_, UART_PIN_NO_CHANGE, rx_pin_,
+                                UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+ #endif
+   ESP_ERROR_CHECK(uart_set_line_inverse(
+@@ -371,6 +384,32 @@
+   ESP_ERROR_CHECK(uart_set_rx_timeout(uart_port_num_, 1));
+ }
+ 
++bool BusEsp::routeTx(bool enable, bool invert) {
++#if EBUS_ESP_RX_ONLY
++  (void)invert;
++  return !enable;
++#else
++  if (!enable) {
++    // Gate first (no new byte), then detach the UART signal and release
++    // the pin: output disabled, as at reset. Pulls are the caller's.
++    s_tx_open.store(false, std::memory_order_release);
++    esp_rom_gpio_connect_out_signal(tx_pin_, SIG_GPIO_OUT_IDX, false, false);
++    gpio_set_direction(static_cast<gpio_num_t>(tx_pin_), GPIO_MODE_DISABLE);
++    return true;
++  }
++  // Polarity before routing: the pin takes the idle level of the chosen
++  // polarity from its first instant.
++  uint32_t inv = rx_invert_ ? UART_SIGNAL_RXD_INV : 0;
++  if (invert) inv |= UART_SIGNAL_TXD_INV;
++  if (uart_set_line_inverse(uart_port_num_, inv) != ESP_OK) return false;
++  if (uart_set_pin(uart_port_num_, tx_pin_, UART_PIN_NO_CHANGE,
++                   UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK)
++    return false;
++  s_tx_open.store(true, std::memory_order_release);
++  return true;
++#endif
++}
++
+ void BusEsp::configureGpio() {
+   gpio_config_t gpio_conf = {};
+   gpio_conf.pin_bit_mask = (1ULL << rx_pin_);
+--- a/src/ebus/platform/esp/bus_esp.hpp
++++ b/src/ebus/platform/esp/bus_esp.hpp
+@@ -67,6 +67,9 @@
+   // Configuration
+   void setWindow(const uint16_t window_us);
+   void setRuntimeConfig(const RuntimeConfig& runtime);
++  // ebus-v5-fw 0005: routes (or releases) the UART TX pin with the given
++  // polarity; FIFO writes are dropped while it is not routed.
++  bool routeTx(bool enable, bool invert);
+ 
+   // Working Methods
+   void writeByte(const uint8_t byte);
+--- a/src/ebus/platform/posix/bus_posix.hpp
++++ b/src/ebus/platform/posix/bus_posix.hpp
+@@ -53,6 +53,7 @@
+   // Configuration
+   // kept for BusEsp compatibility, but not used in Posix implementation
+   void setWindow(const uint16_t window);
++  bool routeTx(bool, bool) { return true; }  // ebus-v5-fw 0005
+   void setRuntimeConfig(const RuntimeConfig& runtime);
+ 
+   // Working Methods
+--- a/src/ebus/platform/simulation/bus_simulation.hpp
++++ b/src/ebus/platform/simulation/bus_simulation.hpp
+@@ -47,6 +47,7 @@
+ 
+   // Configuration
+   void setWindow(const uint16_t window_us);
++  bool routeTx(bool, bool) { return true; }  // ebus-v5-fw 0005
+   void setRuntimeConfig(const RuntimeConfig& runtime);
+ 
+   // Working Methods

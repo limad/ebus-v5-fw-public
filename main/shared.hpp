@@ -16,6 +16,7 @@
 
 namespace ebus {
 class Controller;
+struct ProtocolInfo;
 }
 struct httpd_req;
 typedef struct httpd_req httpd_req_t;
@@ -75,6 +76,7 @@ struct Lock {
 
 uint64_t nowMs();
 bool synRecent(uint64_t now_ms);  // SYN vu depuis moins de 1 s
+uint64_t lastSynMs();             // reception du dernier SYN (nowMs), 0 si aucun
 
 // Reseau (net.cpp) et API (http_api.cpp).
 void netStart();
@@ -123,6 +125,14 @@ void accessClear();  // console : `access clear`
 void accessStatus(observe::JsonOut& j);
 // push.cpp : valeur d'une cle d'un objet JSON plat (chaine ou litteral)
 bool jsonGetField(const char* body, const char* key, char* out, size_t cap, bool& is_str);
+
+// tx.cpp (variante normale seulement) : emission sous garde, lectures
+void txCapturePin();  // tout premier appel d'app_main
+void txInit(ebus::Controller* ctl, bool rx_inverted);  // apres le bus et la NVS
+void txOnProtocol(const ebus::ProtocolInfo& info);     // tache bus
+void txStatus(observe::JsonOut& j);
+void txOff(const char* why);
+bool txClearFault();
 
 // ota.cpp
 void otaInit();

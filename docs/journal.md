@@ -253,3 +253,17 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
 - **À relire le 2026-12-17** pour les chiffres sur 7 jours.
   - Ne pas remettre à zéro d'ici là.
   - Les mises à jour du v5 restent possibles : elles ne perdent pas les mesures.
+
+## E5 : émission sous garde, lectures seulement — code prêt le 2026-12-10, rien d'installé
+
+- **Variante normale** : le bus démarre comme en écoute seule, avec notre adresse 37 ; la bibliothèque ne répond jamais à 37/3C (correctif 0005, `setReactive(false)`).
+- **TX jamais routé au démarrage** : IO10 reste dans son état de reset, comme en écoute seule. Il n'est routé que par `PUT /api/v1/tx {"enable":true}`, après :
+  - polarité réglée (`{"invert":…}`, inconnue par défaut : activation refusée) ;
+  - SYN frais, ligne au repos ;
+  - sonde de 6 ms : ligne dominante plus de 4,5 ms → TX relâché, défaut gardé en NVS.
+- **Lectures seulement** : `POST /api/v1/bus/send`, vers 08, `07 04`, `B5 09 0D`, `B5 11`, `B5 04`, `B5 16 10` ; une à la fois, 5/s au plus. Toute écriture est refusée (403).
+- **Coupure** : `{"enable":false}`, `tx off` sur la console, ou redémarrage.
+- **Installation** : par l'USB seulement (`tools/flash_v5.sh update normal`), la mise à jour réseau refusant une image qui émet depuis l'écoute seule. Après la fin d'E1 (2026-12-11 ~09:20), en ta présence.
+- **Vérifié** : les deux variantes compilent ; l'image écoute seule ne contient aucune route d'émission ; tests PC des règles de garde.
+- **Pas encore vérifié** : rien sur le matériel (polarité de TX, sonde, première lecture).
+
