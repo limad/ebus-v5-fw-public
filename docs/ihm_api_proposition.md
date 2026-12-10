@@ -129,6 +129,6 @@ Déjà décrit dans `conception.md` §6 : jusqu'à 2 URL, POST JSON groupé (1 s
 
 ## 10. À décider
 
-1. Format des définitions : paquet compilé sur la box (recommandé) ou CSV/zip analysé sur l'ESP.
-2. Langue de l'IHM : français seul (recommandé), ou français + anglais.
+1. Format des définitions : **décidé (2026-12-10) : paquet compilé sur la box.**
+2. Langue de l'IHM : **décidé (2026-12-10) : français seul.**
 3. Intégration Jeedom : le v5 en source poussée dans jeebusd, à côté d'ebusd (recommandé), ou à la place d'ebusd à terme.
