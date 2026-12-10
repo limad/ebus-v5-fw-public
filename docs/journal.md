@@ -168,3 +168,35 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
 - LED verte (IO20) allumee a la reception (100 ms apres tout octet hors SYN).
   Elle est **active a l'etat bas** sur le v5 (constate : a l'etat haut, elle
   restait allumee). Installe par la mise a jour reseau (41ab786-lo).
+
+## E2 : IHM et journal interne — 2026-12-10
+
+- IHM d'une page (français, sans dépendance, ~8 Ko compressés) servie par le
+  v5 : État, Bus (copie), Journal, Maintenance (mise à jour réseau).
+- Journal interne en anneau (128 lignes) qui survit à un redémarrage logiciel
+  (16 dernières), format et niveaux à la Jeedom, messages explicites en
+  français, heure réelle par NTP, bouton Effacer.
+- Étude des risques du mode autonome du secours :
+  `docs/secours_mode_autonome_risques.md` (niveau 0 « observer et alerter »
+  par défaut).
+
+## E3 : définitions — 2026-12-10
+
+- Paquet binaire EBB1 compilé sur la box (`docs/format_paquet.md`) : 457
+  messages, 36 Ko. Lecteur embarqué validant tout le paquet, puis lecture en
+  place dans la flash projetée.
+- Un champ `BI7` de longueur 1 était refusé par le codec : les bits isolés
+  sont désormais écrits avec une longueur implicite (0).
+- Sur le v5 : deux emplacements dans `storage`, envoi par l'IHM (page
+  Fichiers) ou `PUT /api/v1/defs`, retour arrière. Vérifié : paquet corrompu
+  refusé (empreinte), envoi sans jeton refusé, bascule et retour arrière,
+  paquet rechargé après redémarrage, **0 erreur de bus** pendant l'écriture
+  flash.
+- Cache des messages reconnus alimenté par l'écoute ; API au format
+  micro-ebusd (`/api/v1/ebus/list`, `PUT /api/v1/ebus/get`,
+  `/api/v1/ebus/:circuit/:nom/get?from=0|1`), `from=2` et `set` refusés en
+  écoute seule. Page Messages de l'IHM.
+- **Comparaison avec ebusd : 48 valeurs sur 48 identiques** (cache HTTP
+  d'ebusd sur la box, lecture seule).
+- Tas libre : ~82 Ko (contre ~102 Ko avant E3 ; cache 192 entrées et tampons
+  de réponse).
