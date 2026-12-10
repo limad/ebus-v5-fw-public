@@ -337,6 +337,7 @@ extern "C" void app_main() {
   // Reseau apres le bus : la bibliotheque installe le service d'interruptions
   // GPIO elle-meme.
   app::netStart();
+  app::defsInit();
   app::httpStart();
   app::consoleStart();
 
@@ -373,6 +374,11 @@ extern "C" void app_main() {
           ++s_shared.telegrams;
           s_shared.seen.record(ev.master, ev.len, ev.slave, ev.slave_len, now);
         }
+      }
+      // Hors du verrou de l'etat partage : le cache a le sien.
+      if (ev.observed) app::defsObserve(ev.master, ev.len, ev.slave, ev.slave_len, now);
+      {
+        app::Lock l;
         if (ev.counts_as_error) {
           ++s_shared.errors;
           ++s_shared.perr[ev.perr < app::kPerrSlots ? ev.perr

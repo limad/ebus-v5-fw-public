@@ -4,6 +4,7 @@
 // verrou que le temps de copier une entree, jamais pendant un envoi reseau.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "freertos/FreeRTOS.h"
@@ -78,6 +79,11 @@ bool logSetLevel(const char* name, bool save);  // none|error|warning|info|debug
 const char* logLevelName();
 bool timeSynced();       // heure reelle obtenue (NTP)
 uint64_t bootEpochMs();  // heure reelle du demarrage, 0 si inconnue
+
+// defs_store.cpp : paquet de definitions, cache des messages, API eBUS
+void defsInit();  // apres l'ouverture de la NVS
+void defsObserve(const uint8_t* master, size_t mlen, const uint8_t* slave,
+                 size_t slen, uint64_t now_ms);
 
 // ota.cpp
 void otaInit();

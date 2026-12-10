@@ -207,6 +207,8 @@ void otaBootTick(uint64_t now_ms, bool bus_ok) {
 
 bool otaPending() { return s_pending; }
 
+bool httpAuthorized(httpd_req_t* req) { return authorized(req); }
+
 void otaRegister(httpd_handle_t server) {
   const httpd_uri_t uris[] = {
       {.uri = "/api/v1/ota", .method = HTTP_POST, .handler = &postOta,

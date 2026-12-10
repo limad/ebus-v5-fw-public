@@ -30,7 +30,8 @@
 #endif
 
 namespace app {
-void otaRegister(httpd_handle_t server);  // ota.cpp
+void otaRegister(httpd_handle_t server);   // ota.cpp
+void defsRegister(httpd_handle_t server);  // defs_store.cpp
 namespace {
 
 constexpr const char* TAG = "http";
@@ -377,7 +378,8 @@ void httpStart() {
   cfg.max_open_sockets = 3;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 6144;
-  cfg.max_uri_handlers = 14;
+  cfg.max_uri_handlers = 24;
+  cfg.uri_match_fn = httpd_uri_match_wildcard;  // /api/v1/ebus/<circuit>/<nom>/get
   cfg.recv_wait_timeout = 10;  // s : envoi d'une image par le reseau
   httpd_handle_t server = nullptr;
   if (httpd_start(&server, &cfg) != ESP_OK) {
@@ -406,6 +408,7 @@ void httpStart() {
   };
   for (const auto& u : uris) httpd_register_uri_handler(server, &u);
   otaRegister(server);
+  defsRegister(server);
   ESP_LOGI(TAG, "Interface web et API sur le port %d (mise à jour et redémarrage protégés par jeton)",
            cfg.server_port);
 }

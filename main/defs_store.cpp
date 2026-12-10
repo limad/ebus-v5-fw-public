@@ -1,0 +1,657 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Definitions (E3) : paquet EBB1 dans la partition « storage » (deux
+// emplacements de 192 Ko, l'actif note en NVS), projete en memoire et lu en
+// place ; cache des messages observes ; API :
+//   GET  /api/v1/defs              paquet actif, autre emplacement, cache
+//   PUT  /api/v1/defs              televersement (jeton), bascule si valide
+//   POST /api/v1/defs/rollback     retour a l'autre emplacement (jeton)
+//   GET  /api/v1/ebus/list[?from=N]               (compatible micro-ebusd)
+//   PUT  /api/v1/ebus/get[?from=0|1|2]  {f,e}      (compatible micro-ebusd)
+//   GET  /api/v1/ebus/:circuit/:name/get?from=     (compatible micro-ebusd)
+//   PUT  /api/v1/ebus/:circuit/:name/set           (refuse en ecoute seule)
+//   GET  /api/v1/values[?from=N]   messages vus, decodes (IHM)
+// En ecoute seule, from=0 et from=1 repondent depuis le cache (valeurs vues
+// passer sur le bus, y compris les reponses aux lectures de la box) ;
+// from=2 (lecture forcee) et set sont refuses.
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_partition.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "nvs.h"
+#include "sdkconfig.h"
+
+#include "codec/codec.hpp"
+#include "defs/bundle.hpp"
+#include "defs/cache.hpp"
+#include "observe/json_out.hpp"
+#include "shared.hpp"
+
+namespace app {
+bool httpAuthorized(httpd_req_t* req);  // ota.cpp
+
+namespace {
+
+constexpr const char* TAG = "defs";
+constexpr size_t kSlotSize = 0x30000;  // 192 Ko
+constexpr size_t kMaxBundle = 96 * 1024;
+#if CONFIG_EBUS_V5_LISTEN_ONLY
+constexpr bool kListenOnly = true;
+#else
+constexpr bool kListenOnly = false;
+#endif
+
+SemaphoreHandle_t s_mtx = nullptr;
+StaticSemaphore_t s_mtx_buf;
+const esp_partition_t* s_part = nullptr;
+defs::Bundle s_bundle;
+defs::Cache s_cache;
+int s_slot = -1;  // emplacement actif, -1 : aucun paquet
+esp_partition_mmap_handle_t s_map = 0;
+bool s_mapped = false;
+uint32_t s_unmatched = 0;   // telegrammes sans definition
+uint32_t s_skipped = 0;     // mises a jour du cache sautees (verrou pris)
+bool s_upload_busy = false;
+
+struct Guard {
+  explicit Guard(TickType_t wait = portMAX_DELAY)
+      : ok(xSemaphoreTake(s_mtx, wait) == pdTRUE) {}
+  ~Guard() {
+    if (ok) xSemaphoreGive(s_mtx);
+  }
+  bool ok;
+};
+
+uint32_t le32(const uint8_t* p) {
+  return uint32_t{p[0]} | (uint32_t{p[1]} << 8) | (uint32_t{p[2]} << 16) |
+         (uint32_t{p[3]} << 24);
+}
+
+// Taille annoncee par l'en-tete d'un emplacement, 0 si pas de paquet.
+size_t slotLength(int slot) {
+  uint8_t h[12];
+  if (!s_part || esp_partition_read(s_part, slot * kSlotSize, h, sizeof h) != ESP_OK)
+    return 0;
+  if (std::memcmp(h, "EBB1", 4) != 0) return 0;
+  const uint32_t len = le32(h + 8);
+  return len >= 64 && len <= kMaxBundle ? len : 0;
+}
+
+// Projette et valide un emplacement. En cas de succes, remplace le paquet
+// actif (verrou tenu par l'appelant).
+defs::Error mapSlot(int slot) {
+  const size_t len = slotLength(slot);
+  if (len == 0) return defs::Error::too_short;
+  const void* ptr = nullptr;
+  esp_partition_mmap_handle_t h = 0;
+  if (esp_partition_mmap(s_part, slot * kSlotSize, len, ESP_PARTITION_MMAP_DATA,
+                         &ptr, &h) != ESP_OK)
+    return defs::Error::too_short;
+  defs::Bundle b;
+  const defs::Error e = b.open(static_cast<const uint8_t*>(ptr), len);
+  if (e != defs::Error::ok) {
+    esp_partition_munmap(h);
+    return e;
+  }
+  if (s_mapped) esp_partition_munmap(s_map);
+  s_bundle = b;
+  s_map = h;
+  s_mapped = true;
+  s_slot = slot;
+  s_cache.clear();
+  s_unmatched = 0;
+  return e;
+}
+
+// Verifie un emplacement sans l'activer : taille et empreinte.
+bool slotValid(int slot, uint32_t* created, uint8_t digest[32]) {
+  const size_t len = slotLength(slot);
+  if (len == 0) return false;
+  const void* ptr = nullptr;
+  esp_partition_mmap_handle_t h = 0;
+  if (esp_partition_mmap(s_part, slot * kSlotSize, len, ESP_PARTITION_MMAP_DATA,
+                         &ptr, &h) != ESP_OK)
+    return false;
+  defs::Bundle b;
+  const bool ok = b.open(static_cast<const uint8_t*>(ptr), len) == defs::Error::ok;
+  if (ok) {
+    if (created) *created = b.created();
+    if (digest) std::memcpy(digest, b.digest(), 32);
+  }
+  esp_partition_munmap(h);
+  return ok;
+}
+
+void saveSlot(int slot) {
+  nvs_handle_t h;
+  if (nvs_open("defs", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i8(h, "slot", static_cast<int8_t>(slot));
+  nvs_commit(h);
+  nvs_close(h);
+}
+
+int loadSlot() {
+  nvs_handle_t h;
+  int8_t v = -1;
+  if (nvs_open("defs", NVS_READONLY, &h) == ESP_OK) {
+    nvs_get_i8(h, "slot", &v);
+    nvs_close(h);
+  }
+  return v == 0 || v == 1 ? v : -1;
+}
+
+// ---------------------------------------------------------------- HTTP
+
+esp_err_t reply(httpd_req_t* req, const char* status, const char* json) {
+  httpd_resp_set_status(req, status);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_sendstr(req, json);
+}
+
+bool sinkHttp(void* ctx, const char* d, size_t n) {
+  return httpd_resp_send_chunk(static_cast<httpd_req_t*>(ctx), d, n) == ESP_OK;
+}
+
+// Puits memoire : le JSON d'un message est produit sous verrou dans ce
+// tampon, puis envoye apres l'avoir rendu (jamais d'envoi reseau sous verrou).
+struct Mem {
+  char* buf;
+  size_t cap, len;
+};
+bool sinkMem(void* ctx, const char* d, size_t n) {
+  auto* m = static_cast<Mem*>(ctx);
+  if (m->len + n > m->cap) return false;
+  std::memcpy(m->buf + m->len, d, n);
+  m->len += n;
+  return true;
+}
+
+char s_out[6144];   // un message complet (serveur HTTP : une requete a la fois)
+char s_chunk[512];
+
+int queryInt(httpd_req_t* req, const char* key, int def) {
+  char q[64], v[12];
+  if (httpd_req_get_url_query_str(req, q, sizeof q) != ESP_OK) return def;
+  if (httpd_query_key_value(q, key, v, sizeof v) != ESP_OK) return def;
+  return static_cast<int>(strtol(v, nullptr, 10));
+}
+
+void hexStr(char* out, const uint8_t* d, size_t n) {
+  static const char k[] = "0123456789abcdef";
+  for (size_t i = 0; i < n; ++i) {
+    out[2 * i] = k[d[i] >> 4];
+    out[2 * i + 1] = k[d[i] & 15];
+  }
+  out[2 * n] = 0;
+}
+
+// Valeur d'un champ decode, au format JSON (nombre, texte ou null).
+void putValue(observe::JsonOut& j, const codec::Value& v) {
+  switch (v.kind) {
+    case codec::Kind::Number:
+      if (v.named) j.str(v.text);
+      else j.value(v.text, std::strlen(v.text));
+      break;
+    case codec::Kind::Text:
+      j.str(v.text);
+      break;
+    default:
+      j.null();
+  }
+}
+
+// Message complet (definition + derniere valeur vue), sous verrou.
+// detail : definition des champs ; data : valeurs decodees si vues.
+void writeMessage(observe::JsonOut& j, uint16_t idx, bool detail, uint64_t now) {
+  const defs::MsgView m = s_bundle.message(idx);
+  j.open('{').key("name").str(m.name).key("circuit").str(m.circuit);
+  j.key("f").num(static_cast<uint32_t>(m.circuit_index));
+  j.key("e").num(static_cast<uint32_t>(m.index_in_circuit));
+  j.key("write").boolean(m.flags & defs::kMsgWrite);
+  j.key("passive").boolean(m.flags & defs::kMsgPassive);
+  if (m.has_zz) j.key("zz").num(static_cast<uint32_t>(m.zz));
+  char idhex[2 * defs::kMaxId + 1];
+  hexStr(idhex, m.id, m.id_len);
+  j.key("id").str(idhex);
+  static codec::ValueName vals[defs::kMaxValues];
+  codec::Field fields[32];
+  const char* names[32];
+  const uint8_t n = m.field_count < 32 ? m.field_count : 32;
+  if (detail) j.key("fields").open('[');
+  for (uint8_t k = 0; k < n; ++k) {
+    defs::FieldView fv;
+    if (!s_bundle.field(m, k, fv, vals, defs::kMaxValues)) break;
+    fields[k] = fv.field;
+    fields[k].values = nullptr;  // vals est reutilise : listes relues ci-dessous
+    fields[k].value_count = 0;
+    names[k] = fv.name;
+    if (!detail || fv.field.type == codec::Type::IGN) continue;
+    j.open('{').key("name").str(fv.name).key("type").str(fv.type_name);
+    j.key("master").boolean(fv.field.master);
+    if (fv.unit[0]) j.key("unit").str(fv.unit);
+    if (fv.field.divisor > 1) j.key("divisor").num(static_cast<int>(fv.field.divisor));
+    if (fv.field.value_count) {
+      j.key("values").open('{');
+      char key[12];
+      for (uint8_t v = 0; v < fv.field.value_count; ++v) {
+        snprintf(key, sizeof key, "%" PRIu32, vals[v].value);
+        j.key(key).str(vals[v].name);
+      }
+      j.close('}');
+    }
+    j.close('}');
+  }
+  if (detail) j.close(']');
+  defs::CacheEntry e;
+  if (s_cache.get(idx, e)) {
+    j.key("cached").num((now > e.last_ms ? now - e.last_ms : 0) / 1000);
+    j.key("data").open('{');
+    char qq[3];
+    hexStr(qq, &e.qq, 1);
+    j.key("qq").str(qq).key("cnt").num(e.count);
+    char snd[33], rcv[33];
+    hexStr(snd, e.m, e.mlen);
+    hexStr(rcv, e.s, e.slen);
+    j.key("snd").str(snd).key("rcv").str(rcv);
+    j.key("fields").open('{');
+    // Decodage champ par champ, liste de valeurs rechargee pour chacun.
+    for (uint8_t k = 0; k < n; ++k) {
+      defs::FieldView fv;
+      if (!s_bundle.field(m, k, fv, vals, defs::kMaxValues)) break;
+      if (fv.field.type == codec::Type::IGN) continue;
+      codec::Value out[32];
+      const bool master = fv.field.master;
+      // decode() parcourt tous les champs pour placer celui-ci : liste
+      // de valeurs du seul champ k.
+      fields[k] = fv.field;
+      const codec::Result r = codec::decode(fields, n, master, master ? e.m : e.s,
+                                            master ? e.mlen : e.slen, out);
+      fields[k].values = nullptr;
+      fields[k].value_count = 0;
+      char key[56];
+      if (names[k][0]) snprintf(key, sizeof key, "%s", names[k]);
+      else snprintf(key, sizeof key, "%u", static_cast<unsigned>(k));
+      j.key(key);
+      if (r == codec::Result::Ok || r == codec::Result::Empty) putValue(j, out[k]);
+      else j.null();
+    }
+    j.close('}').close('}');
+  }
+  j.close('}');
+}
+
+esp_err_t sendMem(httpd_req_t* req, const Mem& m, bool ok) {
+  if (!ok) return reply(req, "500 Internal Server Error", "{\"error\":\"too_large\"}");
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, m.buf, m.len);
+}
+
+esp_err_t getDefs(httpd_req_t* req) {
+  Mem m{s_out, sizeof s_out, 0};
+  observe::JsonOut j(s_chunk, sizeof s_chunk, &sinkMem, &m);
+  uint32_t other_created = 0;
+  uint8_t other_digest[32];
+  int other = -1;
+  bool other_ok = false;
+  {
+    Guard g;
+    other = s_slot == 0 ? 1 : 0;
+    other_ok = slotValid(other, &other_created, other_digest);
+    j.open('{').key("listen_only").boolean(kListenOnly);
+    j.key("active");
+    if (s_slot >= 0 && s_bundle.valid()) {
+      char d[65];
+      hexStr(d, s_bundle.digest(), 32);
+      j.open('{').key("slot").num(s_slot).key("size").num(static_cast<uint32_t>(s_bundle.size()));
+      j.key("sha256").str(d).key("created").num(s_bundle.created());
+      j.key("messages").num(static_cast<uint32_t>(s_bundle.messageCount()));
+      j.key("circuits").open('[');
+      for (uint16_t c = 0; c < s_bundle.circuitCount(); ++c) {
+        j.open('{').key("name").str(s_bundle.circuitName(c));
+        j.key("messages").num(static_cast<uint32_t>(s_bundle.circuitSize(c))).close('}');
+      }
+      j.close(']');
+      j.key("meta");
+      const char* meta = s_bundle.meta();
+      if (meta[0] == '{') j.value(meta, std::strlen(meta)); else j.null();
+      j.close('}');
+    } else {
+      j.null();
+    }
+    j.key("other");
+    if (other_ok) {
+      char d[65];
+      hexStr(d, other_digest, 32);
+      j.open('{').key("slot").num(other).key("sha256").str(d);
+      j.key("created").num(other_created).close('}');
+    } else {
+      j.null();
+    }
+    j.key("cache").open('{').key("used").num(static_cast<uint32_t>(s_cache.used()));
+    j.key("capacity").num(static_cast<uint32_t>(defs::Cache::kSlots));
+    j.key("overflow").num(s_cache.overflow());
+    j.key("unmatched").num(s_unmatched).key("skipped").num(s_skipped).close('}');
+    j.close('}');
+    j.flush();
+  }
+  return sendMem(req, m, j.ok());
+}
+
+esp_err_t putDefs(httpd_req_t* req) {
+  if (!httpAuthorized(req)) return reply(req, "401 Unauthorized", "{\"error\":\"token\"}");
+  if (s_part == nullptr) return reply(req, "500 Internal Server Error", "{\"error\":\"partition\"}");
+  const size_t len = req->content_len;
+  if (len < 64 || len > kMaxBundle)
+    return reply(req, "413 Payload Too Large", "{\"error\":\"size\"}");
+  if (s_upload_busy) return reply(req, "409 Conflict", "{\"error\":\"busy\"}");
+  s_upload_busy = true;
+  int target;
+  {
+    Guard g;
+    target = s_slot == 0 ? 1 : 0;
+  }
+  ESP_LOGI(TAG, "Réception d'un paquet de définitions (%u octets) vers l'emplacement %d",
+           static_cast<unsigned>(len), target);
+  // Effacement puis ecriture par blocs : pendant ces operations flash, les
+  // interruptions hors IRAM sont suspendues (quelques octets du bus peuvent
+  // etre perdus, comme pendant une mise a jour).
+  const size_t erase = (len + 4095) & ~size_t{4095};
+  esp_err_t err = esp_partition_erase_range(s_part, target * kSlotSize, erase);
+  size_t got = 0;
+  while (err == ESP_OK && got < len) {
+    const int r = httpd_req_recv(req, s_chunk, len - got < sizeof s_chunk ? len - got : sizeof s_chunk);
+    if (r <= 0) {
+      s_upload_busy = false;
+      return reply(req, "400 Bad Request", "{\"error\":\"transfer\"}");
+    }
+    err = esp_partition_write(s_part, target * kSlotSize + got, s_chunk, static_cast<size_t>(r));
+    got += static_cast<size_t>(r);
+  }
+  if (err != ESP_OK) {
+    s_upload_busy = false;
+    return reply(req, "500 Internal Server Error", "{\"error\":\"write\"}");
+  }
+  defs::Error e;
+  {
+    Guard g;
+    e = mapSlot(target);
+    if (e == defs::Error::ok) saveSlot(target);
+  }
+  s_upload_busy = false;
+  if (e != defs::Error::ok) {
+    ESP_LOGW(TAG, "Paquet de définitions refusé : %s (l'ancien reste actif)", defs::toString(e));
+    char out[64];
+    snprintf(out, sizeof out, "{\"error\":\"%s\"}", defs::toString(e));
+    return reply(req, "400 Bad Request", out);
+  }
+  ESP_LOGW(TAG, "Nouveau paquet de définitions actif (emplacement %d) ; l'ancien reste disponible pour un retour arrière", target);
+  return getDefs(req);
+}
+
+esp_err_t postRollback(httpd_req_t* req) {
+  if (!httpAuthorized(req)) return reply(req, "401 Unauthorized", "{\"error\":\"token\"}");
+  defs::Error e;
+  int target;
+  {
+    Guard g;
+    target = s_slot == 0 ? 1 : 0;
+    e = mapSlot(target);
+    if (e == defs::Error::ok) saveSlot(target);
+  }
+  if (e != defs::Error::ok) {
+    char out[64];
+    snprintf(out, sizeof out, "{\"error\":\"%s\"}", defs::toString(e));
+    return reply(req, "409 Conflict", out);
+  }
+  ESP_LOGW(TAG, "Retour au paquet de définitions précédent (emplacement %d)", target);
+  return getDefs(req);
+}
+
+// /api/v1/ebus/list : messages par pages de 40, curseur « more ».
+esp_err_t getList(httpd_req_t* req) {
+  constexpr int kPage = 40;
+  const int from = queryInt(req, "from", 0);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  char buf[256];
+  observe::JsonOut out(buf, sizeof buf, &sinkHttp, req);
+  out.open('{').key("files").open('[');
+  uint16_t nc = 0, nm = 0;
+  {
+    Guard g;
+    if (s_bundle.valid()) {
+      nc = s_bundle.circuitCount();
+      nm = s_bundle.messageCount();
+    }
+  }
+  for (uint16_t c = 0; c < nc && out.ok(); ++c) {
+    char name[64];
+    {
+      Guard g;
+      snprintf(name, sizeof name, "%s", s_bundle.circuitName(c));
+    }
+    out.open('{').key("name").str(name).key("file").str(name).close('}');
+  }
+  out.close(']').key("messages").open('[');
+  int i = from < 0 ? 0 : from;
+  for (int k = 0; i < nm && k < kPage && out.ok(); ++i, ++k) {
+    Mem m{s_out, sizeof s_out, 0};
+    observe::JsonOut j(s_chunk, sizeof s_chunk, &sinkMem, &m);
+    {
+      Guard g;
+      if (!s_bundle.valid() || i >= s_bundle.messageCount()) break;
+      const defs::MsgView mv = s_bundle.message(static_cast<uint16_t>(i));
+      j.open('{').key("f").num(static_cast<uint32_t>(mv.circuit_index));
+      j.key("e").num(static_cast<uint32_t>(mv.index_in_circuit));
+      j.key("circuit").str(mv.circuit).key("name").str(mv.name);
+      j.key("write").boolean(mv.flags & defs::kMsgWrite);
+      j.key("passive").boolean(mv.flags & defs::kMsgPassive).close('}');
+      j.flush();
+    }
+    if (j.ok()) out.item().value(m.buf, m.len);
+  }
+  out.close(']');
+  if (i < nm) out.key("more").num(i);
+  out.close('}');
+  out.flush();
+  if (!out.ok()) return ESP_FAIL;
+  return httpd_resp_send_chunk(req, nullptr, 0);
+}
+
+esp_err_t answerMessage(httpd_req_t* req, int idx, int from) {
+  if (idx < 0) return reply(req, "404 Not Found", "{\"error\":\"not_found\"}");
+  if (from >= 2 && kListenOnly)
+    return reply(req, "409 Conflict", "{\"error\":\"listen_only\",\"detail\":\"lecture forcee sur le bus impossible en ecoute seule ; from=0 ou 1 : valeur vue sur le bus\"}");
+  Mem m{s_out, sizeof s_out, 0};
+  observe::JsonOut j(s_chunk, sizeof s_chunk, &sinkMem, &m);
+  {
+    Guard g;
+    if (!s_bundle.valid() || idx >= s_bundle.messageCount())
+      return reply(req, "404 Not Found", "{\"error\":\"not_found\"}");
+    writeMessage(j, static_cast<uint16_t>(idx), true, nowMs());
+    j.flush();
+  }
+  return sendMem(req, m, j.ok());
+}
+
+// Corps JSON court : lit l'entier associe a une cle (« "f": 3 »).
+bool bodyInt(const char* body, const char* key, int& out) {
+  char pat[16];
+  snprintf(pat, sizeof pat, "\"%s\"", key);
+  const char* p = std::strstr(body, pat);
+  if (!p) return false;
+  p = std::strchr(p + std::strlen(pat), ':');
+  if (!p) return false;
+  char* end = nullptr;
+  const long v = strtol(p + 1, &end, 10);
+  if (end == p + 1) return false;
+  out = static_cast<int>(v);
+  return true;
+}
+
+esp_err_t putGetByIndex(httpd_req_t* req) {
+  char body[128] = {};
+  if (req->content_len >= sizeof body)
+    return reply(req, "413 Payload Too Large", "{\"error\":\"size\"}");
+  int got = 0;
+  while (got < static_cast<int>(req->content_len)) {
+    const int r = httpd_req_recv(req, body + got, req->content_len - got);
+    if (r <= 0) return reply(req, "400 Bad Request", "{\"error\":\"transfer\"}");
+    got += r;
+  }
+  int f = -1, e = -1;
+  if (!bodyInt(body, "f", f) || !bodyInt(body, "e", e))
+    return reply(req, "400 Bad Request", "{\"error\":\"f_e\"}");
+  int idx = -1;
+  {
+    Guard g;
+    if (s_bundle.valid() && f >= 0 && f < s_bundle.circuitCount() && e >= 0 &&
+        e < s_bundle.circuitSize(static_cast<uint16_t>(f)))
+      idx = s_bundle.circuitFirst(static_cast<uint16_t>(f)) + e;
+  }
+  return answerMessage(req, idx, queryInt(req, "from", 1));
+}
+
+// /api/v1/ebus/<circuit>/<name>/get|set
+esp_err_t ebusByName(httpd_req_t* req) {
+  const char* uri = req->uri + std::strlen("/api/v1/ebus/");
+  char parts[3][56] = {};
+  int n = 0;
+  const char* p = uri;
+  while (*p && *p != '?' && n < 3) {
+    size_t k = 0;
+    while (*p && *p != '/' && *p != '?' && k < sizeof parts[0] - 1) parts[n][k++] = *p++;
+    ++n;
+    if (*p == '/') ++p;
+  }
+  if (n != 3) return reply(req, "404 Not Found", "{\"error\":\"path\"}");
+  const bool set = std::strcmp(parts[2], "set") == 0;
+  if (!set && std::strcmp(parts[2], "get") != 0)
+    return reply(req, "404 Not Found", "{\"error\":\"path\"}");
+  if (set) {
+    if (kListenOnly)
+      return reply(req, "409 Conflict", "{\"error\":\"listen_only\",\"detail\":\"ecriture sur le bus impossible en ecoute seule\"}");
+    return reply(req, "501 Not Implemented", "{\"error\":\"not_implemented\"}");
+  }
+  int idx;
+  {
+    Guard g;
+    idx = s_bundle.find(parts[0], parts[1], false);
+  }
+  return answerMessage(req, idx, queryInt(req, "from", 1));
+}
+
+// /api/v1/values?from=N : messages vus (cache), decodes, par pages de 10.
+esp_err_t getValues(httpd_req_t* req) {
+  constexpr int kPage = 10;
+  const int from = queryInt(req, "from", 0);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  char buf[256];
+  observe::JsonOut out(buf, sizeof buf, &sinkHttp, req);
+  out.open('{').key("now_ms").num(nowMs()).key("messages").open('[');
+  uint16_t nm = 0;
+  {
+    Guard g;
+    if (s_bundle.valid()) nm = s_bundle.messageCount();
+  }
+  int i = from < 0 ? 0 : from, sent = 0;
+  for (; i < nm && sent < kPage && out.ok(); ++i) {
+    Mem m{s_out, sizeof s_out, 0};
+    observe::JsonOut j(s_chunk, sizeof s_chunk, &sinkMem, &m);
+    {
+      Guard g;
+      defs::CacheEntry e;
+      if (!s_bundle.valid() || i >= s_bundle.messageCount() ||
+          !s_cache.get(static_cast<uint16_t>(i), e))
+        continue;
+      writeMessage(j, static_cast<uint16_t>(i), false, nowMs());
+      j.flush();
+    }
+    if (j.ok()) {
+      out.item().value(m.buf, m.len);
+      ++sent;
+    }
+  }
+  out.close(']');
+  if (i < nm) out.key("more").num(i);
+  out.close('}');
+  out.flush();
+  if (!out.ok()) return ESP_FAIL;
+  return httpd_resp_send_chunk(req, nullptr, 0);
+}
+
+}  // namespace
+
+void defsInit() {
+  s_mtx = xSemaphoreCreateMutexStatic(&s_mtx_buf);
+  s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY,
+                                    "storage");
+  if (s_part == nullptr || s_part->size < 2 * kSlotSize) {
+    ESP_LOGE(TAG, "Partition « storage » absente ou trop petite : pas de définitions");
+    s_part = nullptr;
+    return;
+  }
+  const int want = loadSlot();
+  Guard g;
+  defs::Error e = defs::Error::too_short;
+  if (want >= 0) e = mapSlot(want);
+  if (e != defs::Error::ok && want >= 0) {
+    ESP_LOGW(TAG, "Paquet de l'emplacement %d invalide (%s) : essai de l'autre", want,
+             defs::toString(e));
+    e = mapSlot(want == 0 ? 1 : 0);
+    if (e == defs::Error::ok) saveSlot(s_slot);
+  }
+  if (e == defs::Error::ok)
+    ESP_LOGI(TAG, "Définitions chargées : %u messages, %u circuits (emplacement %d, %u octets)",
+             s_bundle.messageCount(), s_bundle.circuitCount(), s_slot,
+             static_cast<unsigned>(s_bundle.size()));
+  else
+    ESP_LOGW(TAG, "Aucun paquet de définitions : télégrammes visibles en hexadécimal seulement (page Fichiers pour en charger un)");
+}
+
+void defsObserve(const uint8_t* master, size_t mlen, const uint8_t* slave,
+                 size_t slen, uint64_t now) {
+  if (s_mtx == nullptr) return;
+  Guard g(0);  // jamais d'attente dans la boucle du bus
+  if (!g.ok) {
+    ++s_skipped;
+    return;
+  }
+  if (!s_bundle.valid()) return;
+  uint16_t found[4];
+  const size_t n = s_bundle.match(master, mlen, found, 4);
+  if (n == 0) {
+    ++s_unmatched;
+    return;
+  }
+  for (size_t i = 0; i < n && i < 4; ++i) {
+    const defs::MsgView m = s_bundle.message(found[i]);
+    s_cache.update(found[i], m.id_len - 2u, master, mlen, slave, slen, now);
+  }
+}
+
+void defsRegister(httpd_handle_t server) {
+  const httpd_uri_t uris[] = {
+      {.uri = "/api/v1/defs", .method = HTTP_GET, .handler = &getDefs, .user_ctx = nullptr},
+      {.uri = "/api/v1/defs", .method = HTTP_PUT, .handler = &putDefs, .user_ctx = nullptr},
+      {.uri = "/api/v1/defs/rollback", .method = HTTP_POST, .handler = &postRollback,
+       .user_ctx = nullptr},
+      {.uri = "/api/v1/ebus/list", .method = HTTP_GET, .handler = &getList, .user_ctx = nullptr},
+      {.uri = "/api/v1/ebus/get", .method = HTTP_PUT, .handler = &putGetByIndex,
+       .user_ctx = nullptr},
+      {.uri = "/api/v1/values", .method = HTTP_GET, .handler = &getValues, .user_ctx = nullptr},
+      {.uri = "/api/v1/ebus/*", .method = HTTP_GET, .handler = &ebusByName, .user_ctx = nullptr},
+      {.uri = "/api/v1/ebus/*", .method = HTTP_PUT, .handler = &ebusByName, .user_ctx = nullptr},
+  };
+  for (const auto& u : uris) httpd_register_uri_handler(server, &u);
+}
+
+}  // namespace app
