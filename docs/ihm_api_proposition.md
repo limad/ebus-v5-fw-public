@@ -131,4 +131,4 @@ Déjà décrit dans `conception.md` §6 : jusqu'à 2 URL, POST JSON groupé (1 s
 
 1. Format des définitions : **décidé (2026-12-10) : paquet compilé sur la box.**
 2. Langue de l'IHM : **décidé (2026-12-10) : français seul.**
-3. Intégration Jeedom : le v5 en source poussée dans jeebusd, à côté d'ebusd (recommandé), ou à la place d'ebusd à terme.
+3. Intégration Jeedom : **décidé (2026-12-10) : A puis B.** D'abord le v5 à côté d'ebusd (source poussée dans jeebusd, ebusd et la v6 restent la voie principale) ; plus tard, une fois l'émission validée et le v5 éprouvé, il remplace ebusd et la v6 (jeebusd via `microEbusdApi.class.php`).
