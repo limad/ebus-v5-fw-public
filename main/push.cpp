@@ -35,6 +35,7 @@
 
 namespace app {
 bool httpAuthorized(httpd_req_t* req);  // ota.cpp
+bool httpRegister(httpd_handle_t server, const httpd_uri_t& u);  // http_api.cpp
 
 namespace {
 
@@ -498,7 +499,7 @@ void pushRegister(httpd_handle_t server) {
       {.uri = "/api/v1/push", .method = HTTP_PUT, .handler = &putPush, .user_ctx = nullptr},
       {.uri = "/api/v1/push/now", .method = HTTP_POST, .handler = &postNow, .user_ctx = nullptr},
   };
-  for (const auto& u : uris) httpd_register_uri_handler(server, &u);
+  for (const auto& u : uris) httpRegister(server, u);
 }
 
 }  // namespace app

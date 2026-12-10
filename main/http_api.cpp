@@ -95,6 +95,22 @@ const char* resetCause() {
   }
 }
 
+// Chaque reponse ferme sa connexion : aucune session inactive (navigateur
+// en keep-alive) n'occupe une des 7 places, et les connexions en trop
+// attendent dans la file au lieu d'evincer une requete en cours.
+struct Route {
+  esp_err_t (*fn)(httpd_req_t*) = nullptr;
+};
+Route s_routes[40];
+size_t s_route_count = 0;
+
+esp_err_t dispatch(httpd_req_t* req) {
+  const Route* r = static_cast<const Route*>(req->user_ctx);
+  const esp_err_t e = r->fn(req);
+  httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
+  return e;
+}
+
 esp_err_t getStatus(httpd_req_t* req) {
   begin(req);
   const uint64_t now = nowMs();
@@ -393,14 +409,25 @@ esp_err_t getFavicon(httpd_req_t* req) {
 
 }  // namespace
 
+bool httpRegister(httpd_handle_t server, const httpd_uri_t& u) {
+  if (s_route_count >= sizeof s_routes / sizeof s_routes[0]) return false;
+  Route& r = s_routes[s_route_count++];
+  r.fn = u.handler;
+  httpd_uri_t w = u;
+  w.handler = &dispatch;
+  w.user_ctx = &r;
+  return httpd_register_uri_handler(server, &w) == ESP_OK;
+}
+
 void httpStart() {
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-  // jeebusd envoie ses lectures par lots de 10 en parallele : 5 sessions
-  // et une file d'attente de 10 connexions (lwIP : 10 sockets en tout,
-  // dont 3 pour le serveur et 1 pour l'envoi vers Jeedom).
-  cfg.max_open_sockets = 5;
-  cfg.backlog_conn = 10;
-  cfg.lru_purge_enable = true;
+  // jeebusd envoie ses lectures par lots de 10 en parallele. lwIP a 10
+  // sockets : 3 pour le serveur, 1 pour l'envoi vers Jeedom, 6 sessions.
+  // Pas d'eviction (elle coupait des requetes en cours) : chaque reponse
+  // ferme sa connexion (dispatch) et les suivantes attendent dans la file.
+  cfg.max_open_sockets = 6;
+  cfg.backlog_conn = 12;
+  cfg.lru_purge_enable = false;
   cfg.stack_size = 6144;
   cfg.max_uri_handlers = 32;
   cfg.uri_match_fn = httpd_uri_match_wildcard;  // /api/v1/ebus/<circuit>/<nom>/get
@@ -430,7 +457,7 @@ void httpStart() {
       {.uri = "/favicon.ico", .method = HTTP_GET, .handler = &getFavicon,
        .user_ctx = nullptr},
   };
-  for (const auto& u : uris) httpd_register_uri_handler(server, &u);
+  for (const auto& u : uris) httpRegister(server, u);
   otaRegister(server);
   defsRegister(server);
   pushRegister(server);

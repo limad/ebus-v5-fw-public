@@ -30,6 +30,8 @@
 #include "shared.hpp"
 
 namespace app {
+bool httpRegister(httpd_handle_t server, const httpd_uri_t& u);  // http_api.cpp
+
 namespace {
 
 constexpr const char* TAG = "ota";
@@ -216,7 +218,7 @@ void otaRegister(httpd_handle_t server) {
       {.uri = "/api/v1/reboot", .method = HTTP_POST, .handler = &postReboot,
        .user_ctx = nullptr},
   };
-  for (const auto& u : uris) httpd_register_uri_handler(server, &u);
+  for (const auto& u : uris) httpRegister(server, u);
 }
 
 int cmdOta(int argc, char** argv) {
