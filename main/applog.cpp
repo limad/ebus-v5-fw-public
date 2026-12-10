@@ -41,6 +41,10 @@ size_t s_pend_len = 0;
 TaskHandle_t s_pend_task = nullptr;
 
 void flushLine(const char* line) {
+  bool blank = true;
+  for (const char* c = line; *c && blank; ++c)
+    blank = (*c == ' ' || *c == '\n' || *c == '\r' || *c == '\t');
+  if (blank) return;
   observe::ParsedLine p;
   observe::parseEspLine(line, p);
   if (p.msg_len == 0 && p.tag_len == 0) return;  // ligne vide
