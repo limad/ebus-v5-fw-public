@@ -23,7 +23,9 @@ struct LogEntry {
   char msg[96];
 };
 static_assert(sizeof(LogEntry) == 128, "entree de 128 octets");
-static_assert(std::is_trivial<LogEntry>::value, "LogEntry trivial");
+static_assert(std::is_trivially_default_constructible<LogEntry>::value &&
+                  std::is_trivially_copyable<LogEntry>::value,
+              "LogEntry trivial");
 
 inline constexpr uint8_t kPrevBoot = 1;  // ligne d'avant le redemarrage
 
@@ -65,7 +67,9 @@ struct LogPersist {
   // initialisee) : seules les lignes a somme de controle juste passent.
   size_t restoreInto(LogRing& ring) const;
 };
-static_assert(std::is_trivial<LogPersist>::value, "LogPersist trivial");
+static_assert(std::is_trivially_default_constructible<LogPersist>::value &&
+                  std::is_trivially_copyable<LogPersist>::value,
+              "LogPersist trivial");
 
 // Decoupe une ligne au format ESP-IDF « X (12345) tag: message\n ».
 // Faux si la ligne n'a pas ce format (le texte entier devient le message).
