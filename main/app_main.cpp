@@ -339,6 +339,7 @@ extern "C" void app_main() {
   app::netStart();
   app::defsInit();
   app::httpStart();
+  app::pushStart();
   app::consoleStart();
 
   // Au-dessus des taches ebus_reactor et httpd (5), sous le Wi-Fi et la

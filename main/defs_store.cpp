@@ -217,6 +217,57 @@ void putValue(observe::JsonOut& j, const codec::Value& v) {
   }
 }
 
+// Decodage d'une entree du cache, sous verrou : remplit les tableaux
+// statiques (hors pile : ~3,7 Ko). Retourne le nombre de champs.
+codec::ValueName s_vals[defs::kMaxValues];
+codec::Field s_fields[defs::kMaxFields];
+const char* s_names[defs::kMaxFields];
+codec::Value s_dec[defs::kMaxFields];
+bool s_valid[defs::kMaxFields];
+bool s_ign[defs::kMaxFields];
+
+uint8_t loadFields(const defs::MsgView& m) {
+  const uint8_t n = m.field_count < defs::kMaxFields ? m.field_count : defs::kMaxFields;
+  for (uint8_t k = 0; k < n; ++k) {
+    defs::FieldView fv;
+    if (!s_bundle.field(m, k, fv, s_vals, defs::kMaxValues)) return k;
+    s_fields[k] = fv.field;
+    s_fields[k].values = nullptr;  // s_vals est reutilise : listes relues au decodage
+    s_fields[k].value_count = 0;
+    s_names[k] = fv.name;
+    s_ign[k] = fv.field.type == codec::Type::IGN;
+  }
+  return n;
+}
+
+void decodeAll(const defs::MsgView& m, uint8_t n, const defs::CacheEntry& e) {
+  for (uint8_t k = 0; k < n; ++k) {
+    s_valid[k] = false;
+    if (s_ign[k]) continue;
+    defs::FieldView fv;
+    if (!s_bundle.field(m, k, fv, s_vals, defs::kMaxValues)) continue;
+    // decode() parcourt tous les champs pour placer celui-ci : liste de
+    // valeurs du seul champ k.
+    const bool master = fv.field.master;
+    s_fields[k] = fv.field;
+    const codec::Result r = codec::decode(s_fields, n, master, master ? e.m : e.s,
+                                          master ? e.mlen : e.slen, s_dec);
+    s_fields[k].values = nullptr;
+    s_fields[k].value_count = 0;
+    s_valid[k] = r == codec::Result::Ok || r == codec::Result::Empty;
+  }
+}
+
+// Noms en double parmi les champs visibles (ex. 5 champs « error »).
+bool duplicateNames(uint8_t n) {
+  for (uint8_t a = 0; a < n; ++a) {
+    if (s_ign[a] || !s_names[a][0]) continue;
+    for (uint8_t b = a + 1; b < n; ++b)
+      if (!s_ign[b] && std::strcmp(s_names[a], s_names[b]) == 0) return true;
+  }
+  return false;
+}
+
 // Message complet (definition + derniere valeur vue), sous verrou.
 // detail : definition des champs ; data : valeurs decodees si vues.
 void writeMessage(observe::JsonOut& j, uint16_t idx, bool detail, uint64_t now) {
@@ -230,35 +281,29 @@ void writeMessage(observe::JsonOut& j, uint16_t idx, bool detail, uint64_t now) 
   char idhex[2 * defs::kMaxId + 1];
   hexStr(idhex, m.id, m.id_len);
   j.key("id").str(idhex);
-  static codec::ValueName vals[defs::kMaxValues];
-  codec::Field fields[32];
-  const char* names[32];
-  const uint8_t n = m.field_count < 32 ? m.field_count : 32;
-  if (detail) j.key("fields").open('[');
-  for (uint8_t k = 0; k < n; ++k) {
-    defs::FieldView fv;
-    if (!s_bundle.field(m, k, fv, vals, defs::kMaxValues)) break;
-    fields[k] = fv.field;
-    fields[k].values = nullptr;  // vals est reutilise : listes relues ci-dessous
-    fields[k].value_count = 0;
-    names[k] = fv.name;
-    if (!detail || fv.field.type == codec::Type::IGN) continue;
-    j.open('{').key("name").str(fv.name).key("type").str(fv.type_name);
-    j.key("master").boolean(fv.field.master);
-    if (fv.unit[0]) j.key("unit").str(fv.unit);
-    if (fv.field.divisor > 1) j.key("divisor").num(static_cast<int>(fv.field.divisor));
-    if (fv.field.value_count) {
-      j.key("values").open('{');
-      char key[12];
-      for (uint8_t v = 0; v < fv.field.value_count; ++v) {
-        snprintf(key, sizeof key, "%" PRIu32, vals[v].value);
-        j.key(key).str(vals[v].name);
+  const uint8_t n = loadFields(m);
+  if (detail) {
+    j.key("fields").open('[');
+    for (uint8_t k = 0; k < n; ++k) {
+      defs::FieldView fv;
+      if (s_ign[k] || !s_bundle.field(m, k, fv, s_vals, defs::kMaxValues)) continue;
+      j.open('{').key("name").str(fv.name).key("type").str(fv.type_name);
+      j.key("master").boolean(fv.field.master);
+      if (fv.unit[0]) j.key("unit").str(fv.unit);
+      if (fv.field.divisor > 1) j.key("divisor").num(static_cast<int>(fv.field.divisor));
+      if (fv.field.value_count) {
+        j.key("values").open('{');
+        char key[12];
+        for (uint8_t v = 0; v < fv.field.value_count; ++v) {
+          snprintf(key, sizeof key, "%" PRIu32, s_vals[v].value);
+          j.key(key).str(s_vals[v].name);
+        }
+        j.close('}');
       }
       j.close('}');
     }
-    j.close('}');
+    j.close(']');
   }
-  if (detail) j.close(']');
   defs::CacheEntry e;
   if (s_cache.get(idx, e)) {
     j.key("cached").num((now > e.last_ms ? now - e.last_ms : 0) / 1000);
@@ -270,31 +315,20 @@ void writeMessage(observe::JsonOut& j, uint16_t idx, bool detail, uint64_t now) 
     hexStr(snd, e.m, e.mlen);
     hexStr(rcv, e.s, e.slen);
     j.key("snd").str(snd).key("rcv").str(rcv);
-    // Noms en double (ex. 5 champs « error ») : cles numerotees, comme ebusd.
-    bool dup = false;
-    for (uint8_t a = 0; a < n && !dup; ++a)
-      for (uint8_t b = a + 1; b < n && !dup; ++b)
-        dup = names[a][0] && std::strcmp(names[a], names[b]) == 0;
+    decodeAll(m, n, e);
+    // Noms en double ou vides : cles numerotees (rang parmi les champs
+    // visibles), comme ebusd.
+    const bool dup = duplicateNames(n);
     j.key("fields").open('{');
-    // Decodage champ par champ, liste de valeurs rechargee pour chacun.
+    unsigned vi = 0;
     for (uint8_t k = 0; k < n; ++k) {
-      defs::FieldView fv;
-      if (!s_bundle.field(m, k, fv, vals, defs::kMaxValues)) break;
-      if (fv.field.type == codec::Type::IGN) continue;
-      codec::Value out[32];
-      const bool master = fv.field.master;
-      // decode() parcourt tous les champs pour placer celui-ci : liste
-      // de valeurs du seul champ k.
-      fields[k] = fv.field;
-      const codec::Result r = codec::decode(fields, n, master, master ? e.m : e.s,
-                                            master ? e.mlen : e.slen, out);
-      fields[k].values = nullptr;
-      fields[k].value_count = 0;
+      if (s_ign[k]) continue;
       char key[56];
-      if (names[k][0] && !dup) snprintf(key, sizeof key, "%s", names[k]);
-      else snprintf(key, sizeof key, "%u", static_cast<unsigned>(k));
+      if (s_names[k][0] && !dup) snprintf(key, sizeof key, "%s", s_names[k]);
+      else snprintf(key, sizeof key, "%u", vi);
+      ++vi;
       j.key(key);
-      if (r == codec::Result::Ok || r == codec::Result::Empty) putValue(j, out[k]);
+      if (s_valid[k]) putValue(j, s_dec[k]);
       else j.null();
     }
     j.close('}').close('}');
@@ -485,8 +519,8 @@ esp_err_t getList(httpd_req_t* req) {
 esp_err_t answerMessage(httpd_req_t* req, int idx, int from) {
   if (from < 0) return reply(req, "400 Bad Request", "{\"error\":\"from\"}");
   if (idx < 0) return reply(req, "404 Not Found", "{\"error\":\"not_found\"}");
-  if (from >= 2 && kListenOnly)
-    return reply(req, "409 Conflict", "{\"error\":\"listen_only\",\"detail\":\"lecture forcee sur le bus impossible en ecoute seule ; from=0 ou 1 : valeur vue sur le bus\"}");
+  // En ecoute seule, from=2 (lecture forcee) repond aussi depuis le cache :
+  // la valeur est celle vue passer sur le bus, son age est dans « cached ».
   Mem m{s_out, sizeof s_out, 0};
   observe::JsonOut j(s_chunk, sizeof s_chunk, &sinkMem, &m);
   {
@@ -662,6 +696,45 @@ void defsObserve(const uint8_t* master, size_t mlen, const uint8_t* slave,
     const defs::MsgView m = s_bundle.message(found[i]);
     s_cache.update(found[i], m.id_len - 2u, master, mlen, slave, slen, now);
   }
+}
+
+uint32_t defsSeq() {
+  Guard g;
+  return s_cache.seq();
+}
+
+bool defsPushNext(observe::JsonOut& j, size_t& cursor, uint32_t since, bool full,
+                  bool (*accept)(const char*, const char*), uint32_t& seq_max,
+                  uint64_t now) {
+  Guard g;
+  if (!s_bundle.valid()) return false;
+  for (; cursor < s_cache.used(); ++cursor) {
+    const defs::CacheEntry& e = s_cache.at(cursor);
+    if (!full && e.seq <= since) continue;
+    const defs::MsgView m = s_bundle.message(e.msg);
+    if (accept && !accept(m.circuit, m.name)) continue;
+    const uint8_t n = loadFields(m);
+    decodeAll(m, n, e);
+    char qq[3];
+    hexStr(qq, &e.qq, 1);
+    j.open('{').key("c").str(m.circuit).key("n").str(m.name);
+    j.key("age").num((now > e.last_ms ? now - e.last_ms : 0) / 1000).key("qq").str(qq);
+    // [nom, valeur] des champs visibles, dans l'ordre (jeebusd en tire ses
+    // identifiants « Message::rang::nom »).
+    j.key("f").open('[');
+    for (uint8_t k = 0; k < n; ++k) {
+      if (s_ign[k]) continue;
+      j.open('[').str(s_names[k]).item();
+      if (s_valid[k]) putValue(j, s_dec[k]);
+      else j.null();
+      j.close(']');
+    }
+    j.close(']').close('}');
+    if (e.seq > seq_max) seq_max = e.seq;
+    ++cursor;
+    return true;
+  }
+  return false;
 }
 
 void defsRegister(httpd_handle_t server) {

@@ -32,6 +32,7 @@
 namespace app {
 void otaRegister(httpd_handle_t server);   // ota.cpp
 void defsRegister(httpd_handle_t server);  // defs_store.cpp
+void pushRegister(httpd_handle_t server);  // push.cpp
 namespace {
 
 constexpr const char* TAG = "http";
@@ -163,7 +164,7 @@ esp_err_t getStatus(httpd_req_t* req) {
   j.key("reactor").num(static_cast<int>(reactor_free)).close('}');
   // Pile libre au plus bas (octets) des autres taches qui ecrivent au journal.
   j.key("tasks").open('{');
-  for (const char* name : {"main", "sys_evt", "httpd", "esp_timer", "tiT", "wifi"}) {
+  for (const char* name : {"main", "sys_evt", "httpd", "esp_timer", "tiT", "wifi", "push"}) {
     TaskHandle_t t = xTaskGetHandle(name);
     if (t) j.key(name).num(static_cast<uint32_t>(uxTaskGetStackHighWaterMark(t)));
   }
@@ -172,6 +173,8 @@ esp_err_t getStatus(httpd_req_t* req) {
   j.key("last_syn_age_ms");
   if (syn) j.num(now > syn ? now - syn : 0); else j.null();
   j.key("telegrams").num(telegrams).key("errors").num(errors);
+  j.key("push");
+  pushStatus(j);
   j.key("rx").open('{').key("inverted").boolean(rx_inv);
   j.key("boot_low_permille").num(rx_boot);
   j.key("low_pct").num(static_cast<uint32_t>(rx_pct));
@@ -378,7 +381,7 @@ void httpStart() {
   cfg.max_open_sockets = 3;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 6144;
-  cfg.max_uri_handlers = 24;
+  cfg.max_uri_handlers = 32;
   cfg.uri_match_fn = httpd_uri_match_wildcard;  // /api/v1/ebus/<circuit>/<nom>/get
   cfg.recv_wait_timeout = 10;  // s : envoi d'une image par le reseau
   httpd_handle_t server = nullptr;
@@ -409,6 +412,7 @@ void httpStart() {
   for (const auto& u : uris) httpd_register_uri_handler(server, &u);
   otaRegister(server);
   defsRegister(server);
+  pushRegister(server);
   ESP_LOGI(TAG, "Interface web et API sur le port %d (mise à jour et redémarrage protégés par jeton)",
            cfg.server_port);
 }

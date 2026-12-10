@@ -18,6 +18,7 @@ struct CacheEntry {
   uint8_t s[16] = {};
   uint64_t last_ms = 0;
   uint32_t count = 0;
+  uint32_t seq = 0;  // numero de la derniere modification des octets
   bool used = false;
 };
 
@@ -29,6 +30,11 @@ class Cache {
   void update(uint16_t msg, size_t id_extra, const uint8_t* master, size_t mlen,
               const uint8_t* slave, size_t slen, uint64_t now_ms);
   bool get(uint16_t msg, CacheEntry& out) const;
+  // Entree de rang i (0 <= i < used()), pour parcourir le cache.
+  const CacheEntry& at(size_t i) const { return e_[i]; }
+  // Numero de la derniere modification, toutes entrees confondues : une
+  // entree a change depuis s si son seq est > s (envoi des seuls changements).
+  uint32_t seq() const { return seq_; }
   void clear();
   size_t used() const { return used_; }
   uint32_t overflow() const { return overflow_; }
@@ -37,6 +43,7 @@ class Cache {
   CacheEntry e_[kSlots];
   size_t used_ = 0;
   uint32_t overflow_ = 0;
+  uint32_t seq_ = 0;
 };
 
 }  // namespace defs

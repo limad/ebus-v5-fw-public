@@ -181,9 +181,16 @@ TEST_CASE("cache : mise a jour, depassement, donnees esclave") {
   REQUIRE(toHex(e.m, e.mlen) == "cb01");
   REQUIRE(toHex(e.s, e.slen) == "aabbcc");
   REQUIRE(e.count == 1);
-  c.update(7, 1, mst.data(), mst.size(), nullptr, 0, 9);
+  const uint32_t s1 = e.seq;
+  REQUIRE(s1 == c.seq());
+  c.update(7, 1, mst.data(), mst.size(), slv.data(), slv.size(), 7);  // identique
   REQUIRE(c.get(7, e));
-  REQUIRE(e.count == 2);
+  REQUIRE(e.seq == s1);
+  REQUIRE(c.at(0).msg == 7);
+  c.update(7, 1, mst.data(), mst.size(), nullptr, 0, 9);  // reponse disparue
+  REQUIRE(c.get(7, e));
+  REQUIRE(e.seq > s1);
+  REQUIRE(e.count == 3);
   REQUIRE(e.slen == 0);
   REQUIRE(e.last_ms == 9);
   // NN plus long que la trame : ignore

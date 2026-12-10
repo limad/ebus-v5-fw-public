@@ -18,6 +18,7 @@ class Controller;
 }
 namespace observe {
 struct LogEntry;
+class JsonOut;
 }
 
 namespace app {
@@ -84,6 +85,16 @@ uint64_t bootEpochMs();  // heure reelle du demarrage, 0 si inconnue
 void defsInit();  // apres l'ouverture de la NVS
 void defsObserve(const uint8_t* master, size_t mlen, const uint8_t* slave,
                  size_t slen, uint64_t now_ms);
+
+// Envoi vers Jeedom (push.cpp) : messages du cache un par un, sous verrou.
+uint32_t defsSeq();
+bool defsPushNext(observe::JsonOut& j, size_t& cursor, uint32_t since, bool full,
+                  bool (*accept)(const char* circuit, const char* name),
+                  uint32_t& seq_max, uint64_t now_ms);
+
+// push.cpp : envoi periodique et sur changement vers Jeedom (ou autre URL)
+void pushStart();
+void pushStatus(observe::JsonOut& j);
 
 // ota.cpp
 void otaInit();
