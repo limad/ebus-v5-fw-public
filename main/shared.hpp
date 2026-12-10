@@ -25,12 +25,23 @@ namespace app {
 
 inline constexpr uint8_t kPerrSlots = 32;
 
+// Dernier telegramme en erreur (diagnostic, /api/v1/metrics).
+struct ErrRec {
+  uint64_t ms = 0;
+  uint8_t perr = 0;
+  uint8_t len = 0;
+  uint8_t master[24] = {};
+};
+inline constexpr size_t kErrRecs = 8;
+
 struct Shared {
   SemaphoreHandle_t mtx = nullptr;
   observe::SeenTable seen;
   uint32_t telegrams = 0;  // telegrammes complets observes
   uint32_t errors = 0;     // erreurs de niveau error
   uint32_t perr[kPerrSlots] = {};  // par ebus::ProtocolError
+  ErrRec last_errs[kErrRecs];      // anneau des derniers telegrammes en erreur
+  uint32_t last_errs_next = 0;
   uint32_t lib_dropped = 0;  // evenements evinces des files de la bibliotheque
   uint64_t last_syn_ms = 0;
   rescue::State rescue_state = rescue::State::listen;

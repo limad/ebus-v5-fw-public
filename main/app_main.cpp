@@ -384,6 +384,11 @@ extern "C" void app_main() {
           ++s_shared.errors;
           ++s_shared.perr[ev.perr < app::kPerrSlots ? ev.perr
                                                     : app::kPerrSlots - 1];
+          app::ErrRec& r = s_shared.last_errs[s_shared.last_errs_next++ % app::kErrRecs];
+          r.ms = now;
+          r.perr = ev.perr;
+          r.len = ev.len < sizeof r.master ? ev.len : sizeof r.master;
+          std::memcpy(r.master, ev.master, r.len);
         }
       }
       if (ev.observed) ++telegrams;

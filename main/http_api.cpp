@@ -245,7 +245,24 @@ esp_err_t getMetrics(httpd_req_t* req) {
   for (size_t i = sizeof kPerrNames / sizeof kPerrNames[0]; i < kPerrSlots; ++i)
     other += perr[i];
   if (other) j.key("other").num(other);
-  j.close('}').close('}');
+  j.close('}');
+  // Derniers telegrammes en erreur, du plus recent au plus ancien.
+  app::ErrRec recs[kErrRecs];
+  uint32_t next;
+  {
+    Lock l;
+    std::memcpy(recs, shared().last_errs, sizeof recs);
+    next = shared().last_errs_next;
+  }
+  const uint64_t now_ms = nowMs();
+  j.key("last_errors").open('[');
+  for (uint32_t k = 0; k < kErrRecs && k < next; ++k) {
+    const app::ErrRec& r = recs[(next - 1 - k) % kErrRecs];
+    j.open('{').key("age_ms").num(now_ms - r.ms);
+    j.key("kind").str(r.perr < sizeof kPerrNames / sizeof kPerrNames[0] ? kPerrNames[r.perr] : "other");
+    j.key("master").hex(r.master, r.len).close('}');
+  }
+  j.close(']').close('}');
   j.key("bus");
   const ebus::Controller* c = controller();
   if (c != nullptr) {
