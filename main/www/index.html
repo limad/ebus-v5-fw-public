@@ -40,13 +40,15 @@ button:disabled{opacity:.5;cursor:default}
 #log .gap{color:var(--warn);font-style:italic}
 progress{width:100%;height:10px}
 .msg{margin-top:8px;min-height:1.4em}
+td.v{font-variant-numeric:tabular-nums;white-space:nowrap}
+.chips{display:flex;flex-wrap:wrap;gap:4px}.chips span{border:1px solid var(--line);border-radius:10px;padding:1px 8px;font-size:12px}
 .tbl{overflow:auto;max-height:calc(100vh - 190px);background:var(--card);border:1px solid var(--line);border-radius:8px}
 small{color:var(--mute)}
 </style>
 </head>
 <body>
 <header><b>ebus-v5</b><span id="ver"></span><span id="conn" class="mute"></span>
-<nav><a href="#etat">État</a><a href="#bus">Bus</a><a href="#journal">Journal</a><a href="#maintenance">Maintenance</a></nav></header>
+<nav><a href="#etat">État</a><a href="#bus">Bus</a><a href="#messages">Messages</a><a href="#journal">Journal</a><a href="#fichiers">Fichiers</a><a href="#maintenance">Maintenance</a></nav></header>
 <main id="main"></main>
 <script>
 "use strict";
@@ -169,7 +171,7 @@ function pageMaintenance(){
   clearInterval(timer);
   const m=$("#main");
   m.innerHTML=`<div class="grid">
-  <div class="card"><h3>Jeton</h3><p><small>Exigé pour la mise à jour et le redémarrage. Gardé seulement dans cet onglet.</small></p>
+  <div class="card"><h3>Jeton</h3><p><small>Exigé pour la mise à jour, le redémarrage et le chargement des définitions. Gardé seulement dans cet onglet.</small></p>
   <div class="bar"><input type="password" id="tk" placeholder="jeton" autocomplete="off" size="30"><button id="tks">Retenir</button><button id="tkc">Oublier</button></div><div id="tkm" class="mute"></div></div>
   <div class="card"><h3>Mise à jour du firmware</h3><p><small>Image signée <code>ebus-v5-fw-signed.bin</code>. Après redémarrage, elle reste à l’essai et n’est validée qu’après 60 s de bon fonctionnement ; sinon le v5 revient tout seul à l’ancienne.</small></p>
   <div class="bar"><input type="file" id="fw" accept=".bin"></div><div id="fwi" class="mute"></div>
@@ -219,7 +221,60 @@ function pageMaintenance(){
   };
 }
 
-const PAGES={etat:pageEtat,bus:pageBus,journal:pageJournal,maintenance:pageMaintenance};
+
+// ---- Messages : valeurs decodees vues sur le bus
+const MS={q:"",sort:{k:"circuit",d:1}};
+const fv=v=>v===null?'<span class="mute">—</span>':typeof v==="number"?String(v).replace(".",","):esc(v);
+async function loadValues(){const out=[];let from=0,now=0;while(from!=null){const d=await api("/values?from="+from);now=d.now_ms;out.push(...d.messages);from=d.more??null}return{now,list:out}}
+function pageMessages(){
+  const m=$("#main");
+  m.innerHTML=`<div class="bar"><input id="mq" placeholder="filtrer (circuit, message, champ, valeur)" size="40"><button id="mcp">Copier</button><span id="msum" class="mute"></span></div><div class="tbl"><table><thead><tr><th data-k="circuit">Circuit</th><th data-k="name">Message</th><th>Champs</th><th data-k="cached">Vu il y a</th><th data-k="qq">De</th><th data-k="cnt">Nb</th></tr></thead><tbody id="mt"></tbody></table></div>`;
+  let rows=[],shown=[];
+  $("#mq").value=MS.q;$("#mq").oninput=e=>{MS.q=e.target.value.toLowerCase();draw()};
+  m.querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{const k=th.dataset.k;MS.sort=MS.sort.k===k?{k,d:-MS.sort.d}:{k,d:1};draw()});
+  $("#mcp").onclick=async e=>{const t=["Circuit\tMessage\tChamp\tValeur\tVu il y a (s)",...shown.flatMap(r=>Object.entries(r.fields).map(([k,v])=>[r.circuit,r.name,k,v??"",r.cached].join("\t")))].join("\n");flash(e.target,await copyText(t)?"Copié":"Échec")};
+  function draw(){
+    const q=MS.q;shown=rows.filter(r=>!q||(r.circuit+" "+r.name+" "+JSON.stringify(r.fields)).toLowerCase().includes(q));
+    shown.sort((a,b)=>{const x=a[MS.sort.k],y=b[MS.sort.k];return(x<y?-1:x>y?1:0)*MS.sort.d});
+    $("#mt").innerHTML=shown.map(r=>`<tr><td>${esc(r.circuit)}</td><td>${esc(r.name)}${r.write?' <small>écriture</small>':''}</td><td><div class="kv">${Object.entries(r.fields).map(([k,v])=>`<span>${esc(k)}</span><span>${fv(v)}</span>`).join("")}</div></td><td class="n">${dur(r.cached)}</td><td>${who(r.qq)}</td><td class="n">${r.cnt}</td></tr>`).join("")||`<tr><td colspan="6" class="mute">Aucun message reconnu pour l’instant${rows.length?" (filtre)":""}.</td></tr>`}
+  every(10000,async()=>{try{const d=await loadValues();rows=d.list.map(x=>({circuit:x.circuit,name:x.name,write:x.write,fields:x.data.fields,cached:x.cached,qq:x.data.qq,cnt:x.data.cnt}));
+    const df=await api("/defs");const c=df.cache;$("#msum").textContent=`${rows.length} messages vus`+(df.active?` sur ${df.active.messages} définis`:" (aucun paquet de définitions)")+` · ${c.unmatched} télégrammes sans définition`+(c.overflow?` · ${c.overflow} hors cache`:"");draw()}catch(e){$("#msum").textContent="injoignable"}});
+}
+
+// ---- Fichiers : paquet de definitions
+const DEFERR={token:"jeton refusé (page Maintenance)",size:"taille refusée (96 Ko maximum)",digest:"empreinte fausse : fichier abîmé",magic:"ce n’est pas un paquet de définitions (.bin produit par ebusd2bundle.py)",version:"version de format non gérée",length:"fichier tronqué",layout:"paquet incohérent",type:"type de champ inconnu",field:"définition de champ refusée",busy:"un envoi est déjà en cours",transfer:"transfert interrompu",listen_only:"refusé en écoute seule"};
+const dt=s=>s?new Date(s*1000).toLocaleString("fr-FR"):"—";
+function pageFichiers(){
+  const m=$("#main");
+  m.innerHTML=`<div class="grid"><div class="card"><h3>Paquet actif</h3><div id="fa" class="mute">…</div></div>
+  <div class="card"><h3>Charger un paquet</h3><p><small>Fichier <code>.bin</code> compilé sur la box par <code>tools/ebusd2bundle.py</code> à partir de la configuration d’ebusd. Il est écrit dans l’emplacement libre, vérifié en entier, puis activé ; l’ancien reste disponible pour un retour arrière. Jeton exigé (page Maintenance).</small></p>
+  <div class="bar"><input type="file" id="df" accept=".bin"></div><div id="dfi" class="mute"></div><div class="bar"><button class="pri" id="dup" disabled>Envoyer</button></div><progress id="dpg" value="0" max="1" hidden></progress><div id="dum" class="msg"></div></div>
+  <div class="card"><h3>Paquet précédent</h3><div id="fo" class="mute">…</div><div class="bar" style="margin-top:8px"><button id="drb" disabled>Revenir à ce paquet</button></div><div id="drm" class="msg"></div></div></div>
+  <div class="card" style="margin-top:12px"><h3>Circuits</h3><div id="fc" class="chips"></div></div>`;
+  const show=d=>{const a=d.active;let meta={};try{meta=a&&a.meta||{}}catch(e){}
+    $("#fa").innerHTML=a?kv([["Messages",a.messages],["Taille",kb(a.size)],["Créé le",dt(a.created)],["Empreinte",`<code>${a.sha256.slice(0,16)}…</code>`],["Source",esc((meta.src||"—"))],["Emplacement",a.slot],["Cache",`${d.cache.used}/${d.cache.capacity}`+(d.cache.overflow?` <span class="warn">${d.cache.overflow} hors cache</span>`:"")]]):'<span class="warn">Aucun paquet : les télégrammes ne sont visibles qu’en hexadécimal (page Bus).</span>';
+    $("#fo").innerHTML=d.other?kv([["Créé le",dt(d.other.created)],["Empreinte",`<code>${d.other.sha256.slice(0,16)}…</code>`],["Emplacement",d.other.slot]]):"aucun";
+    $("#drb").disabled=!d.other;
+    $("#fc").innerHTML=a?a.circuits.map(c=>`<span>${esc(c.name)} <small>${c.messages}</small></span>`).join(""):""};
+  const load=async()=>{try{show(await api("/defs"))}catch(e){$("#fa").textContent="injoignable"}};load();
+  let file=null;
+  $("#df").onchange=async e=>{file=e.target.files[0];$("#dup").disabled=true;$("#dum").textContent="";if(!file)return;
+    const b=new Uint8Array(await file.slice(0,64).arrayBuffer());const dv=new DataView(b.buffer);
+    const ok=b.length===64&&String.fromCharCode(...b.slice(0,4))==="EBB1";
+    if(!ok){$("#dfi").innerHTML='<span class="err">ce fichier n’est pas un paquet de définitions</span>';return}
+    const len=dv.getUint32(8,true),nm=dv.getUint16(46,true),cr=dv.getUint32(56,true);
+    if(len!==file.size){$("#dfi").innerHTML=`<span class="err">fichier tronqué (${file.size} octets sur ${len})</span>`;return}
+    $("#dfi").innerHTML=`${nm} messages · ${kb(len)} · créé le ${dt(cr)}`;$("#dup").disabled=!tok();if(!tok())$("#dum").innerHTML='<span class="warn">jeton à saisir dans la page Maintenance</span>'};
+  $("#dup").onclick=()=>{if(!file)return;$("#dup").disabled=true;const pg=$("#dpg");pg.hidden=false;pg.value=0;$("#dum").textContent="envoi…";
+    const x=new XMLHttpRequest();x.open("PUT","/api/v1/defs");x.setRequestHeader("Authorization","Bearer "+tok());x.setRequestHeader("Content-Type","application/octet-stream");
+    x.upload.onprogress=e=>{if(e.lengthComputable)pg.value=e.loaded/e.total};
+    x.onload=()=>{pg.hidden=true;let j={};try{j=JSON.parse(x.responseText)}catch(e){}
+      if(x.status===200){$("#dum").innerHTML='<span class="ok">paquet actif</span>';show(j)}else $("#dum").innerHTML=`<span class="err">refusé : ${esc(DEFERR[j.error]||j.error||x.status)}</span>`;$("#dup").disabled=false};
+    x.onerror=()=>{pg.hidden=true;$("#dum").innerHTML='<span class="err">erreur réseau</span>';$("#dup").disabled=false};x.send(file)};
+  $("#drb").onclick=async()=>{if(!confirm("Revenir au paquet précédent ?"))return;$("#drm").textContent="…";
+    try{show(await api("/defs/rollback",{method:"POST",headers:{"Authorization":"Bearer "+tok(),"Content-Type":"application/json"},body:"{}"}));$("#drm").innerHTML='<span class="ok">paquet précédent actif</span>'}catch(e){$("#drm").innerHTML=`<span class="err">refusé : ${esc(DEFERR[e.code]||e.message)}</span>`}};
+}
+const PAGES={etat:pageEtat,bus:pageBus,messages:pageMessages,journal:pageJournal,fichiers:pageFichiers,maintenance:pageMaintenance};
 function route(){const p=(location.hash||"#etat").slice(1);const f=PAGES[p]||pageEtat;document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.getAttribute("href")==="#"+(PAGES[p]?p:"etat")));clearInterval(timer);$("#main").innerHTML="";f()}
 addEventListener("hashchange",route);refreshStatus();route();
 </script>
