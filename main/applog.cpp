@@ -33,17 +33,62 @@ void store(uint64_t ms, const observe::ParsedLine& p, uint8_t flags) {
   portEXIT_CRITICAL(&s_mux);
 }
 
+// Certaines bibliotheques (pilote Wi-Fi) ecrivent une ligne en plusieurs
+// appels : « I (x) wifi:», puis le texte, puis « \n ». Les morceaux d'une
+// meme tache sont recolles jusqu'au retour a la ligne.
+char s_pend[112];
+size_t s_pend_len = 0;
+TaskHandle_t s_pend_task = nullptr;
+
+void flushLine(const char* line) {
+  observe::ParsedLine p;
+  observe::parseEspLine(line, p);
+  if (p.msg_len == 0 && p.tag_len == 0) return;  // ligne vide
+  store(static_cast<uint64_t>(esp_timer_get_time()) / 1000, p, 0);
+}
+
+void collect(const char* part, size_t n) {
+  const TaskHandle_t me = xTaskGetCurrentTaskHandle();
+  const bool eol = n > 0 && part[n - 1] == '\n';
+  char line[sizeof s_pend];
+  bool have_prev = false, have_line = false;
+  char prev[sizeof s_pend];
+  portENTER_CRITICAL(&s_mux);
+  if (s_pend_len && s_pend_task != me) {  // ligne d'une autre tache restee ouverte
+    std::memcpy(prev, s_pend, s_pend_len + 1);
+    have_prev = true;
+    s_pend_len = 0;
+  }
+  const size_t room = sizeof s_pend - 1 - s_pend_len;
+  const size_t k = n < room ? n : room;
+  std::memcpy(s_pend + s_pend_len, part, k);
+  s_pend_len += k;
+  s_pend[s_pend_len] = 0;
+  s_pend_task = me;
+  if (eol || s_pend_len == sizeof s_pend - 1) {
+    std::memcpy(line, s_pend, s_pend_len + 1);
+    have_line = true;
+    s_pend_len = 0;
+  }
+  portEXIT_CRITICAL(&s_mux);
+  if (have_prev) flushLine(prev);
+  if (have_line) flushLine(line);
+}
+
 int hook(const char* fmt, va_list ap) {
   va_list cp;
   va_copy(cp, ap);
   const int r = s_prev ? s_prev(fmt, ap) : vprintf(fmt, ap);
   if (!xPortInIsrContext() &&
       (s_skip == nullptr || xTaskGetCurrentTaskHandle() != s_skip)) {
-    char line[112];
-    vsnprintf(line, sizeof line, fmt, cp);
-    observe::ParsedLine p;
-    observe::parseEspLine(line, p);
-    store(static_cast<uint64_t>(esp_timer_get_time()) / 1000, p, 0);
+    char part[sizeof s_pend];
+    const int n = vsnprintf(part, sizeof part, fmt, cp);
+    if (n > 0) {
+      size_t len = static_cast<size_t>(n) < sizeof part - 1
+                       ? static_cast<size_t>(n) : sizeof part - 1;
+      if (static_cast<size_t>(n) >= sizeof part - 1) part[len - 1] = '\n';  // tronquee
+      collect(part, len);
+    }
   }
   va_end(cp);
   return r;
