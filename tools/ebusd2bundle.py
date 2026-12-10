@@ -26,7 +26,9 @@ import hashlib
 import json
 import os
 import re
+import struct
 import sys
+import time
 
 BUNDLE_VERSION = 1
 
@@ -215,12 +217,146 @@ def verify(bundle):
     return True
 
 
+# ---------------------------------------------------------------------------
+# Format binaire « EBB1 » lu en place dans la flash par le firmware
+# (components/defs). Petit-boutiste, enregistrements de taille fixe,
+# chaines dans un reservoir commun (decalage 0 = chaine vide). Voir
+# docs/format_paquet.md.
+BIN_MAGIC = b"EBB1"
+BIN_VERSION = 1
+HEADER_LEN = 64
+# Codes de type du format (independants de l'enum du codec ; le firmware
+# a la table inverse, testee).
+TYPE_CODES = ["UCH", "D1C", "D2B", "D2C", "FLT", "EXP", "SIN", "UIN", "UIR", "ULG",
+              "BI0", "BI1", "BI2", "BI3", "BI4", "BI5", "BI6", "BI7",
+              "BDA", "BDA:3", "HDA", "HDA:3", "BTI", "VTI", "HEX", "IGN"]
+NUMERIC = {"UCH", "D1C", "D2B", "D2C", "FLT", "EXP", "SIN", "UIN", "UIR", "ULG", "BTI", "VTI"}
+MAX_ID = 10          # PB SB + 8 octets d'identifiant
+MSG_REC = "<IBBBB10sHHxx"    # 24 octets
+FIELD_REC = "<IIiHBBBBH"     # 20 octets
+VALUE_REC = "<II"            # 8 octets
+CIRCUIT_REC = "<IHH"         # 8 octets
+MSG_NO_ZZ = 0x80             # drapeau : message sans adresse cible
+MSG_FLAGS = 0x07             # 1 ecriture, 2 passif, 4 enchaine
+
+
+class Strings:
+    def __init__(self):
+        self.buf = bytearray(b"\0")
+        self.index = {"": 0}
+
+    def add(self, text):
+        if text in self.index:
+            return self.index[text]
+        off = len(self.buf)
+        self.buf += text.encode("utf-8") + b"\0"
+        self.index[text] = off
+        return off
+
+
+def to_binary(bundle, created=None):
+    """Paquet JSON (build) -> image binaire EBB1. Les messages enchaines
+    (plusieurs telegrammes) sont ecartes : le firmware ne les decode pas."""
+    st = Strings()
+    msgs = [m for m in bundle["msgs"] if not (m[2] & 4)]
+    msgs.sort(key=lambda m: (m[0], m[1], m[4], m[2]))
+    circuits, crec, mrec, frec, vrec = [], b"", b"", b"", b""
+    nf = nv = 0
+    for i, m in enumerate(msgs):
+        if not circuits or circuits[-1][0] != m[0]:
+            circuits.append([m[0], i, 0])
+        circuits[-1][2] += 1
+        ident = bytes.fromhex(m[4])
+        if not 2 <= len(ident) <= MAX_ID:
+            raise BundleError("%s.%s : identifiant de %d octets" % (m[0], m[1], len(ident)))
+        flags = m[2] & MSG_FLAGS
+        zz = m[3]
+        if zz is None or zz < 0:
+            flags |= MSG_NO_ZZ
+            zz = 0
+        if len(m[5]) > 255:
+            raise BundleError("%s.%s : trop de champs" % (m[0], m[1]))
+        mrec += struct.pack(MSG_REC, st.add(m[1]), flags, zz, len(ident), len(m[5]),
+                            ident.ljust(MAX_ID, b"\0"), nf, len(circuits) - 1)
+        for f in m[5]:
+            name, slave, ftype, length, div, values, unit = f
+            if ftype not in TYPE_CODES:
+                raise BundleError("%s.%s : type %s" % (m[0], m[1], ftype))
+            if ftype in NUMERIC or (ftype.startswith("BI") and length == 1):
+                length = 0  # longueur implicite (BI7 n'en accepte pas d'autre)
+            if not 0 <= length <= 255:
+                raise BundleError("%s.%s : longueur %d" % (m[0], m[1], length))
+            items = sorted(((int(k), v) for k, v in values.items()), key=lambda kv: kv[0])
+            if len(items) > 255:
+                raise BundleError("%s.%s : trop de valeurs" % (m[0], m[1]))
+            frec += struct.pack(FIELD_REC, st.add(name), st.add(unit), int(div), nv,
+                                TYPE_CODES.index(ftype), length, 0 if slave else 1,
+                                len(items), 0)
+            for k, v in items:
+                if not 0 <= k <= 0xFFFFFFFF:
+                    raise BundleError("%s.%s : valeur %d" % (m[0], m[1], k))
+                vrec += struct.pack(VALUE_REC, k, st.add(v))
+                nv += 1
+            nf += 1
+    for name, first, count in circuits:
+        crec += struct.pack(CIRCUIT_REC, st.add(name), first, count)
+    meta = {"sha256_json": bundle["sha256"], "src": bundle.get("src", {})}
+    meta_off = st.add(json.dumps(meta, separators=(",", ":"), ensure_ascii=False))
+    if len(circuits) > 0xFFFF or len(msgs) > 0xFFFF or nf > 0xFFFF or nv > 0xFFFF:
+        raise BundleError("paquet trop grand")
+    payload = crec + mrec + frec + vrec + bytes(st.buf)
+    created = int(time.time()) if created is None else int(created)
+    header = struct.pack("<4sHHI32sHHHHIII", BIN_MAGIC, BIN_VERSION, HEADER_LEN,
+                         HEADER_LEN + len(payload), hashlib.sha256(payload).digest(),
+                         len(circuits), len(msgs), nf, nv, len(st.buf), created, meta_off)
+    assert len(header) == HEADER_LEN
+    out = header + payload
+    if len(out) > LIMITS["max_bytes"]:
+        raise BundleError("paquet binaire trop gros : %d octets" % len(out))
+    return out
+
+
+def read_binary(data):
+    """Relecture de reference (tests) : retourne la liste des messages."""
+    (magic, ver, hlen, total, digest, nc, nm, nf, nv, slen, created,
+     meta_off) = struct.unpack_from("<4sHHI32sHHHHIII", data, 0)
+    if magic != BIN_MAGIC or ver != BIN_VERSION or hlen != HEADER_LEN or total != len(data):
+        raise BundleError("en-tete invalide")
+    payload = data[hlen:]
+    if hashlib.sha256(payload).digest() != digest:
+        raise BundleError("empreinte invalide")
+    sizes = [struct.calcsize(r) for r in (CIRCUIT_REC, MSG_REC, FIELD_REC, VALUE_REC)]
+    offs = [0]
+    for n, sz in zip((nc, nm, nf, nv), sizes):
+        offs.append(offs[-1] + n * sz)
+    strings = payload[offs[4]:offs[4] + slen]
+
+    def s(o):
+        return strings[o:strings.index(b"\0", o)].decode()
+    out = []
+    for i in range(nm):
+        name, flags, zz, idlen, fcount, ident, ff, ci = struct.unpack_from(MSG_REC, payload, offs[1] + i * sizes[1])
+        cname = s(struct.unpack_from(CIRCUIT_REC, payload, offs[0] + ci * sizes[0])[0])
+        fields = []
+        for k in range(fcount):
+            fn, fu, div, fv, code, length, master, nvals, _ = struct.unpack_from(FIELD_REC, payload, offs[2] + (ff + k) * sizes[2])
+            vals = {}
+            for j in range(nvals):
+                v, vn = struct.unpack_from(VALUE_REC, payload, offs[3] + (fv + j) * sizes[3])
+                vals[str(v)] = s(vn)
+            fields.append([s(fn), 0 if master else 1, TYPE_CODES[code], length, div, vals, s(fu)])
+        out.append([cname, s(name), flags & MSG_FLAGS, -1 if flags & MSG_NO_ZZ else zz,
+                    ident[:idlen].hex(), fields])
+    return out, json.loads(s(meta_off)), created
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dump", required=True)
     ap.add_argument("--info", required=True)
     ap.add_argument("--configpath", required=True)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", required=True,
+                    help="fichier .bin : image binaire EBB1 pour le v5 ; sinon JSON")
     ap.add_argument("--ebusd-version", default="")
     args = ap.parse_args(argv)
 
@@ -235,6 +371,12 @@ def main(argv=None):
     except BundleError as e:
         print("refuse : %s" % e, file=sys.stderr)
         return 1
+    if args.out.endswith(".bin"):
+        try:
+            out = to_binary(bundle)
+        except BundleError as e:
+            print("refuse : %s" % e, file=sys.stderr)
+            return 1
     tmp = args.out + ".tmp"
     with open(tmp, "wb") as fh:
         fh.write(out)

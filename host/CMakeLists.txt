@@ -96,3 +96,12 @@ if(Python3_FOUND)
   add_test(NAME compare_e1
            COMMAND "${Python3_EXECUTABLE}" -I "${ROOT}/tools/test_compare_e1.py")
 endif()
+
+# Niveau 1 : paquet de definitions EBB1 et cache des messages.
+add_subdirectory("${ROOT}/components/defs" defs)
+add_executable(test_defs "${ROOT}/test/test_defs.cpp")
+target_link_libraries(test_defs PRIVATE defs Catch2::Catch2WithMain)
+target_compile_options(test_defs PRIVATE -Wall -Wextra -Werror -fsanitize=address,undefined)
+target_link_options(test_defs PRIVATE -fsanitize=address,undefined)
+target_compile_definitions(test_defs PRIVATE DATA_DIR="${ROOT}/test/data")
+catch_discover_tests(test_defs)

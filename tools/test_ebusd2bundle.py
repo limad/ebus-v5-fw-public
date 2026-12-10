@@ -143,5 +143,42 @@ class Ids(unittest.TestCase):
         self.assertEqual(b.format_id([[0xb5, 0x09, 0x0d], [0xb5, 0x09, 0x0e]]), "b5090d;b5090e")
 
 
+class Binary(unittest.TestCase):
+    def setUp(self):
+        dump, info = load()
+        self.bundle, _, _ = b.build(dump, info, CONFIG)
+
+    def test_round_trip(self):
+        data = b.to_binary(self.bundle, created=1796860000)
+        msgs, meta, created = b.read_binary(data)
+        self.assertEqual(created, 1796860000)
+        self.assertEqual(meta["sha256_json"], self.bundle["sha256"])
+        want = []
+        for m in self.bundle["msgs"]:
+            if m[2] & 4:
+                continue
+            fields = [[f[0], f[1], f[2],
+                       0 if f[2] in b.NUMERIC or (f[2].startswith("BI") and f[3] == 1) else f[3],
+                       f[4], f[5], f[6]] for f in m[5]]
+            want.append([m[0], m[1], m[2], m[3], m[4], fields])
+        key = lambda m: (m[0], m[1], m[4], m[2])
+        self.assertEqual(sorted(msgs, key=key), sorted(want, key=key))
+
+    def test_deterministic(self):
+        self.assertEqual(b.to_binary(self.bundle, 1), b.to_binary(self.bundle, 1))
+
+    def test_corruption_detected(self):
+        data = bytearray(b.to_binary(self.bundle, 1))
+        data[-5] ^= 1
+        with self.assertRaises(b.BundleError):
+            b.read_binary(bytes(data))
+
+    def test_long_id_refused(self):
+        bad = copy.deepcopy(self.bundle)
+        bad["msgs"][0][4] = "b5" * 11  # 11 octets > 10
+        with self.assertRaises(b.BundleError):
+            b.to_binary(bad)
+
+
 if __name__ == "__main__":
     unittest.main()
