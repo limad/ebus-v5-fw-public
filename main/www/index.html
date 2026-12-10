@@ -41,6 +41,7 @@ button:disabled{opacity:.5;cursor:default}
 progress{width:100%;height:10px}
 .msg{margin-top:8px;min-height:1.4em}
 td.v{font-variant-numeric:tabular-nums;white-space:nowrap}
+.form{display:grid;grid-template-columns:max-content 1fr;gap:6px 10px;align-items:center;margin-top:8px}.form input:not([type=checkbox]){width:100%;min-width:0}.wrap{overflow-wrap:anywhere}
 .chips{display:flex;flex-wrap:wrap;gap:4px}.chips span{border:1px solid var(--line);border-radius:10px;padding:1px 8px;font-size:12px}
 .tbl{overflow:auto;max-height:calc(100vh - 190px);background:var(--card);border:1px solid var(--line);border-radius:8px}
 small{color:var(--mute)}
@@ -176,13 +177,13 @@ function pageMaintenance(){
   <div class="card"><h3>Mise à jour du firmware</h3><p><small>Image signée <code>ebus-v5-fw-signed.bin</code>. Après redémarrage, elle reste à l’essai et n’est validée qu’après 60 s de bon fonctionnement ; sinon le v5 revient tout seul à l’ancienne.</small></p>
   <div class="bar"><input type="file" id="fw" accept=".bin"></div><div id="fwi" class="mute"></div>
   <div class="bar"><button class="pri" id="up" disabled>Installer</button></div><progress id="pg" value="0" max="1" hidden></progress><div id="upm" class="msg"></div></div>
-  <div class="card"><h3>Envoi vers Jeedom</h3><p><small>Le v5 envoie les messages reconnus qui ont changé, puis tous les messages du filtre à intervalle régulier. URL : <code>http://&lt;jeedom&gt;/plugins/jeebusd/core/php/ebusd_callback.php?apikey=&lt;clé API du plugin jeebusd&gt;</code>. La clé n’est jamais réaffichée. Jeton exigé.</small></p>
-  <div id="pss" class="mute">…</div>
-  <div class="kv" style="margin-top:8px"><span>URL</span><span><input id="pu" size="34" placeholder="inchangée" autocomplete="off"></span>
-  <span>Filtre</span><span><input id="pf" size="20" title="motifs séparés par des virgules, * autorisé, sur nom ou circuit.nom"></span>
-  <span>Changements toutes les (s)</span><span><input id="pg2" type="number" min="1" max="3600" style="width:6em"></span>
-  <span>Tout toutes les (s)</span><span><input id="pfl" type="number" min="10" max="65535" style="width:6em"></span>
-  <span>Actif</span><span><input id="pe" type="checkbox"></span></div>
+  <div class="card" style="grid-column:span 2;min-width:0"><h3>Envoi vers Jeedom</h3><p><small>Le v5 envoie les messages reconnus qui ont changé, puis tous les messages du filtre à intervalle régulier. URL : <code class="wrap">http://&lt;jeedom&gt;/plugins/jeebusd/core/php/ebusd_callback.php?apikey=&lt;clé API du plugin jeebusd&gt;</code>. La clé n’est jamais réaffichée. Jeton exigé.</small></p>
+  <div id="pss" class="mute wrap">…</div>
+  <div class="form"><label for="pu">URL</label><input id="pu" placeholder="inchangée (saisir pour remplacer)" autocomplete="off">
+  <label for="pf">Filtre</label><input id="pf" placeholder="Status*" title="motifs séparés par des virgules, * autorisé, sur nom ou circuit.nom ; vide = tout">
+  <label for="pg2">Changements toutes les (s)</label><input id="pg2" type="number" min="1" max="3600">
+  <label for="pfl">Tout toutes les (s)</label><input id="pfl" type="number" min="10" max="65535">
+  <label for="pe">Actif</label><span><input id="pe" type="checkbox"></span></div>
   <div class="bar" style="margin-top:8px"><button class="pri" id="psv">Enregistrer</button><button id="pnw">Envoyer maintenant</button></div><div id="psm" class="msg"></div></div>
   <div class="card"><h3>Redémarrage</h3><p><small>Le bus n’est pas perturbé : le v5 ne fait qu’écouter.</small></p><button class="dan" id="rb">Redémarrer le v5</button><div id="rbm" class="msg"></div></div>
   </div>`;
