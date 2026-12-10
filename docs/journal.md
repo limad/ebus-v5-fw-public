@@ -266,5 +266,5 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
 - **Installation** : par l'USB seulement (`tools/flash_v5.sh update normal`), la mise à jour réseau refusant une image qui émet depuis l'écoute seule. Après la fin d'E1 (2026-12-11 ~09:20), en ta présence.
 - **Vérifié** : les deux variantes compilent ; l'image écoute seule ne contient aucune route d'émission ; tests PC des règles de garde.
 - **Pas encore vérifié** : rien sur le matériel (polarité de TX, sonde, première lecture).
-- **Polarité** : la .81 (même firmware officiel, carte C6 de la même famille) journalise `TX=15(inv) RX=14(inv)` : TX inversé très probable sur le v5 aussi. Confirmée par la sonde (« inversé » d'abord, puis « normal » si défaut), sans passer par le firmware d'origine. Pire cas : le bus tenu bas ~5 ms une fois.
+- **Polarité** : la .81 (même firmware officiel, carte C6 de la même famille) journalise `TX=15(inv) RX=14(inv)` : TX inversé très probable sur le v5 aussi. Choix du 2026-12-10 : inversé par défaut dans le firmware. Confirmée par la sonde (« inversé » d'abord, puis « normal » si défaut), sans passer par le firmware d'origine. Pire cas : le bus tenu bas ~5 ms une fois.
 

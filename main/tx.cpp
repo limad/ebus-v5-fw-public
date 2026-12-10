@@ -3,8 +3,8 @@
 //
 // - Au demarrage, TX n'est pas route (correctif 0005) : la broche IO10 garde
 //   son etat de reset, comme en ecoute seule. Rien ne part sur le bus.
-// - La polarite de TX est un reglage (NVS « tx/inv ») : tant qu'elle n'est
-//   pas fixee, l'activation est refusee.
+// - La polarite de TX est un reglage (NVS « tx/inv »), inversee par defaut
+//   comme sur la passerelle C6 du meme firmware ; la sonde la verifie.
 // - Activation (PUT /api/v1/tx {"enable":true}) : juste apres un SYN, TX est
 //   route avec cette polarite, puis la ligne est surveillee 6 ms ; si elle
 //   reste dominante plus de 4,5 ms (plus long qu'un octet 0x00), TX est
@@ -55,7 +55,8 @@ enum class St : uint8_t { off, on, fault };
 std::atomic<St> s_state{St::off};
 ebus::Controller* s_ctl = nullptr;
 bool s_rx_inv = false;
-int8_t s_invert = -1;  // -1 inconnue, 0 normale, 1 inversee
+int8_t s_invert = 1;  // 0 normale, 1 inversee ; par defaut inversee, comme le
+                      // firmware officiel (TX=..(inv) RX=..(inv) sur la .81)
 gpio_io_config_t s_boot_io = {};
 bool s_boot_io_ok = false;
 char s_fault[64] = "";

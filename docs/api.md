@@ -66,7 +66,7 @@ Absente de la variante écoute seule (`/status` n'a alors pas de clé `ebus.tx`)
 | Requête | Rôle |
 |---|---|
 | `GET /tx` | `{available, state: off\|on\|fault, invert: null\|bool, fault, probes, sent, ok, failed, refused}` (aussi dans `/status`, `ebus.tx`) |
-| `PUT /tx` `{"invert":true}` | règle la polarité de TX (NVS) ; refusé pendant l'émission. Sans polarité connue, l'activation est refusée (409 `polarity_unknown`) |
+| `PUT /tx` `{"invert":false}` | règle la polarité de TX (NVS) ; refusé pendant l'émission. Par défaut : inversée, comme le firmware officiel sur la passerelle C6 (`TX=15(inv) RX=14(inv)`) ; la sonde la vérifie |
 | `PUT /tx` `{"enable":true}` | sonde puis active : juste après un SYN, TX est routé, puis la ligne est surveillée 6 ms. Dominante plus de 4,5 ms (plus long qu'un octet `00`) : TX relâché, état `fault` gardé en NVS, 409 `held_low`. Autres refus 409 : `fault`, `no_signal`, `no_syn`, `busy` |
 | `PUT /tx` `{"enable":false}` | relâche TX |
 | `PUT /tx` `{"clear_fault":true}` | lève le défaut (aussi `tx clear` sur la console USB ; `tx off` y relâche TX) |
