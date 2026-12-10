@@ -228,6 +228,12 @@ void putValue(observe::JsonOut& j, const codec::Value& v) {
     case codec::Kind::Text:
       j.str(v.text);
       break;
+    case codec::Kind::Absent:
+      // Comme ebusd : null pour un nombre absent, « -.-.- » / « -:-:- »
+      // pour une date ou une heure absente.
+      if (v.text[0] && std::strcmp(v.text, "-") != 0) j.str(v.text);
+      else j.null();
+      break;
     default:
       j.null();
   }
