@@ -174,7 +174,7 @@ int post(const char* url, const char* body, size_t len, char* err, size_t errcap
   esp_http_client_config_t c = {};
   c.url = url;
   c.method = HTTP_METHOD_POST;
-  c.timeout_ms = 4000;
+  c.timeout_ms = 10000;  // Jeedom peut mettre plusieurs secondes sur un gros lot
   c.buffer_size = 512;
   c.buffer_size_tx = 512;
   c.disable_auto_redirect = true;

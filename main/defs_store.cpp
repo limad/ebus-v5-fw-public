@@ -60,7 +60,15 @@ bool s_mapped = false;
 uint32_t s_unmatched = 0;   // telegrammes sans definition
 std::atomic<uint32_t> s_skipped{0};  // mises a jour sautees (verrou pris), hors verrou
 bool s_upload_busy = false;
-bool s_persisted = true;  // choix de l'emplacement bien enregistre en NVS
+bool s_persisted = true;
+// Etat de l'emplacement non actif (taches HTTP seulement : une requete a la fois).
+struct OtherSlot {
+  int slot = -1;  // -1 : a recalculer
+  bool ok = false;
+  uint32_t created = 0;
+  uint8_t digest[32] = {};
+};
+OtherSlot s_other;  // choix de l'emplacement bien enregistre en NVS
 
 std::atomic<uint32_t> s_hold_max_us{0};  // plus longue detention du verrou
 
@@ -381,14 +389,24 @@ esp_err_t sendMem(httpd_req_t* req, const Mem& m, bool ok) {
 esp_err_t getDefs(httpd_req_t* req) {
   Mem m{s_out, sizeof s_out, 0};
   observe::JsonOut j(s_chunk, sizeof s_chunk, &sinkMem, &m);
-  uint32_t other_created = 0;
-  uint8_t other_digest[32];
-  int other = -1;
-  bool other_ok = false;
+  // Autre emplacement : valide (SHA-256 complet) hors verrou, une seule fois
+  // par contenu (cache remis a zero par l'envoi et le retour arriere).
+  int other;
   {
     Guard g;
     other = s_slot == 0 ? 1 : 0;
-    other_ok = slotValid(other, &other_created, other_digest);
+  }
+  if (s_other.slot != other) {
+    OtherSlot o;
+    o.slot = other;
+    o.ok = slotValid(other, &o.created, o.digest);
+    s_other = o;
+  }
+  const bool other_ok = s_other.ok;
+  const uint32_t other_created = s_other.created;
+  const uint8_t* other_digest = s_other.digest;
+  {
+    Guard g;
     j.open('{').key("listen_only").boolean(kListenOnly).key("persisted").boolean(s_persisted);
     j.key("active");
     if (s_slot >= 0 && s_bundle.valid()) {
@@ -422,7 +440,7 @@ esp_err_t getDefs(httpd_req_t* req) {
     j.key("cache").open('{').key("used").num(static_cast<uint32_t>(s_cache.used()));
     j.key("capacity").num(static_cast<uint32_t>(defs::Cache::kSlots));
     j.key("overflow").num(s_cache.overflow());
-    j.key("unmatched").num(s_unmatched).key("skipped").num(s_skipped).close('}');
+    j.key("unmatched").num(s_unmatched).key("skipped").num(s_skipped.load()).key("lock_max_us").num(s_hold_max_us.load()).close('}');
     j.close('}');
     j.flush();
   }
@@ -437,6 +455,7 @@ esp_err_t putDefs(httpd_req_t* req) {
     return reply(req, "413 Payload Too Large", "{\"error\":\"size\"}");
   if (s_upload_busy) return reply(req, "409 Conflict", "{\"error\":\"busy\"}");
   s_upload_busy = true;
+  s_other.slot = -1;
   int target;
   {
     Guard g;
@@ -482,6 +501,7 @@ esp_err_t putDefs(httpd_req_t* req) {
 
 esp_err_t postRollback(httpd_req_t* req) {
   if (!httpAuthorized(req)) return reply(req, "401 Unauthorized", "{\"error\":\"token\"}");
+  s_other.slot = -1;
   defs::Error e;
   int target;
   {
