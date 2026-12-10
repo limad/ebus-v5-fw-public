@@ -160,19 +160,17 @@ void logSkipTask(const char* name) {
 namespace {
 
 // Niveaux comme Jeedom : aucun, error, warning, info, debug (memes valeurs
-// que esp_log_level_t). Les composants systeme bavards (Wi-Fi, UART...) ne
-// descendent sous « warning » qu'en debug.
+// que esp_log_level_t). Comme le debug d'un plugin Jeedom, le niveau choisi
+// ne vaut que pour les composants du firmware ; ESP-IDF, le Wi-Fi et le
+// serveur web restent au plus a « warning » (leur debug noie le journal).
 constexpr const char* kLevels[] = {"none", "error", "warning", "info", "debug"};
-constexpr const char* kSystemTags[] = {"wifi", "pp", "net80211", "phy_init",
-                                       "wifi_init", "uart", "esp_netif_handlers",
-                                       "esp_netif_lwip", "system_api"};
+constexpr const char* kOwnTags[] = {"ebus-v5", "net", "http", "ota", "journal"};
 esp_log_level_t s_level = ESP_LOG_INFO;
 
 void applyLevel(esp_log_level_t l) {
   s_level = l;
-  esp_log_level_set("*", l);
-  const esp_log_level_t sys = l >= ESP_LOG_DEBUG ? l : (l < ESP_LOG_WARN ? l : ESP_LOG_WARN);
-  for (const char* t : kSystemTags) esp_log_level_set(t, sys);
+  esp_log_level_set("*", l < ESP_LOG_WARN ? l : ESP_LOG_WARN);
+  for (const char* t : kOwnTags) esp_log_level_set(t, l);
 }
 
 }  // namespace
