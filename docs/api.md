@@ -1,0 +1,103 @@
+# API HTTP du v5 (firmware ebus-v5-fw)
+
+Base : `http://<v5>/api/v1`. Réponses JSON, `Cache-Control: no-store`, et
+**chaque réponse ferme sa connexion** (`Connection: close`).
+
+Le serveur a 6 sessions. Au-delà, l'ESP-IDF **coupe** les nouvelles connexions
+(RST) au lieu de les mettre en file : un client ne doit pas ouvrir plus de 4
+connexions à la fois (jeebusd : `CURLMOPT_MAX_HOST_CONNECTIONS = 4`).
+
+Jeton : en-tête `Authorization: Bearer <jeton>` (fichier `keys/ota_token`).
+
+## Lecture (sans jeton)
+
+| Requête | Rôle |
+|---|---|
+| `GET /status` | version, Wi-Fi, tas, piles, bus (télégrammes, erreurs, signal), `push` (état de l'envoi) |
+| `GET /metrics` | compteurs détaillés, erreurs par type, **8 derniers télégrammes en erreur** (`last_errors`) |
+| `GET /seen` | table des télégrammes observés (hexadécimal brut) |
+| `GET /log?from=&max=` | journal interne |
+| `GET /defs` | paquet de définitions actif, paquet précédent, cache (`used`, `overflow`, `unmatched`, `skipped`, `lock_max_us`), `persisted` |
+| `GET /values?from=` | messages vus, décodés, par pages de 10 (`more`) — IHM |
+| `GET /push` | configuration de l'envoi (URL sans sa requête), compteurs, coût du décodage |
+
+### Compatible micro-ebusd (client `microEbusdApi` de jeebusd)
+
+| Requête | Rôle |
+|---|---|
+| `GET /ebus/list?from=` | `{files:[{name,file}], messages:[{f,e,circuit,name,write,passive}], more}`, 40 par page |
+| `PUT /ebus/get?from=0\|1\|2` `{"f":…,"e":…}` | message par index |
+| `GET /ebus/<circuit>/<nom>/get?from=0\|1\|2` | message par nom |
+| `PUT /ebus/<circuit>/<nom>/set` | 409 `listen_only` en écoute seule |
+
+Réponse d'un message : `{name, circuit, f, e, write, passive, zz, id, fields:[{name,type,master,unit?,divisor?,values?}], cached, data:{qq, cnt, snd, rcv, fields:{nom: valeur}}}`.
+- `data` n'existe que si le message a été vu sur le bus ; `cached` = âge en secondes.
+- **Écoute seule** : `from=2` (lecture forcée) répond aussi depuis le cache. Le v5 n'émet jamais ; la valeur est celle vue passer (lectures de la box ou du MiGo), son âge est dans `cached`.
+- Valeurs comme ebusd :
+  - nombre ;
+  - texte pour une valeur nommée ;
+  - `null` si absente (`-.-.-` / `-:-:-` pour une date ou une heure absente) ;
+  - clés numérotées si des noms de champs se répètent.
+
+## Écriture (jeton)
+
+| Requête | Rôle |
+|---|---|
+| `PUT /defs` (corps : `.bin`) | charge un paquet de définitions (`docs/format_paquet.md`) |
+| `POST /defs/rollback` | revient au paquet précédent |
+| `PUT /push` `{"url","enabled","gap","full","filter"}` | configure l'envoi vers Jeedom (champs absents inchangés) |
+| `POST /push/now` | envoi complet immédiat |
+| `PUT /log/level`, `POST /log/clear` | journal (`Content-Type: application/json` exigé) |
+| `POST /ota`, `POST /reboot` | mise à jour signée, redémarrage |
+
+## Envoi vers Jeedom (push)
+
+Une tâche de basse priorité (sous le bus) envoie :
+- toutes les `gap` secondes (1–3600, défaut 5), les messages du filtre **modifiés** depuis le dernier envoi réussi ;
+- toutes les `full` secondes (10–65535, défaut 300), **tous** les messages du filtre, même inchangés (signe de vie).
+
+Le filtre est une liste de motifs avec `*`, séparés par des virgules, appliqués au nom ou à `circuit.nom`. Il vaut `Status*` par défaut ; vide, il laisse tout passer.
+
+`POST` JSON, lots de 4 Ko au plus :
+
+```json
+{"v5":1,"host":"ebus-v5","ver":"…","up":85,"ts":1796868630,"full":false,
+ "bus":{"tel":112,"err":1},
+ "messages":[{"c":"bai","n":"Status01","age":3,"qq":"10",
+              "f":[["flowtemp",36.5],["returntemp",37.0],["outdoortemp",null],…]}]}
+```
+
+- `f` : champs visibles (sans les IGN), dans l'ordre, sous la forme `[nom, valeur]`.
+- **Sémantique** : on envoie la dernière valeur, au moins une fois.
+  - Plusieurs changements entre deux envois n'en font qu'un.
+  - Un lot dont l'envoi échoue est renvoyé ; le récepteur doit donc accepter les doublons.
+- **En cas d'échec** :
+  - délai de réponse de 10 s ;
+  - nouvel essai après 10 s, puis 20, 40 s… jusqu'à 5 min ;
+  - échecs comptés dans `failures` et `consecutive`.
+- **URL** :
+  - `http://` seulement.
+  - La clé API de Jeedom fait partie de l'URL : elle est stockée en NVS, n'est jamais réaffichée, mais circule en clair sur le réseau local.
+
+### Réception dans jeebusd
+
+`core/php/ebusd_callback.php` (protégé par la clé API) reconnaît `"v5"` et appelle `jeebusd::v5Push()`. Celui-ci met à jour **les mêmes commandes que le flux d'ebusd**, avec l'identifiant de `createCmds()` :
+- `Msg` pour un seul champ ;
+- `Msg::nom` pour 2 ou 3 champs ;
+- `Msg::rang::nom` au-delà, ou si des noms se répètent.
+
+Le résumé du dernier lot est dans le cache Jeedom `jeebusd::v5push` (nombre de messages, commandes mises à jour, commandes introuvables, durée du traitement).
+
+## Capacité mesurée (2026-12-10, v5 en écoute seule sur le bus réel)
+
+- **Décodage** : ~0,9 ms par message (un passage par message).
+- **Test de 5 min** : envoi de tout le cache (127 messages) chaque seconde, plus 4 lectures en parallèle en continu.
+  - Requêtes : 11 468 (38/s), **0 échec**, latence médiane 63 ms, 95 % sous 134 ms.
+  - Envoi : 63 lots et 1 448 messages, **0 échec**.
+  - Bus : aucune perte d'événement, aucune mise à jour du cache sautée.
+  - Tas libre ~54 Ko, minimum 18,7 Ko.
+- **Client de jeebusd** (lots de 10 lectures, `from=2`) : 300 requêtes sur 300 correctes, 0,22 s par lot.
+- **Jeedom** : traitement d'un lot en 12 ms (médiane), 142 ms au plus. Un lot de 40 messages a une fois dépassé 4 s, d'où le délai de 10 s.
+- **Erreurs de bus relevées** : uniquement du trafic réel.
+  - La chaudière envoie des B512 à 0x64 et 0x05 (adresses sans équipement), toutes les ~5 s pendant les épisodes de pompe.
+  - Quelques lectures de la box ne sont pas acquittées par l'esclave.

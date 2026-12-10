@@ -200,3 +200,40 @@ ESP-IDF v6.1 dans `espressif/idf:v6.1` (Docker).
   d'ebusd sur la box, lecture seule).
 - Tas libre : ~82 Ko (contre ~102 Ko avant E3 ; cache 192 entrées et tampons
   de réponse).
+
+## E4 : envoi vers Jeedom et interrogation — 2026-12-10
+
+- Demande : les deux modes (le v5 pousse, Jeedom interroge), au minimum les
+  StatusXX. Référence et mesures : `docs/api.md`.
+- **Le v5 décode lui-même** (codec embarqué et paquet compilé sur la box). Le
+  cache garde les octets bruts ; le décodage se fait à la demande (API, IHM,
+  envoi).
+- Le « cron » du v5 est une tâche FreeRTOS de priorité 2 : changements toutes
+  les 5 s, tout le filtre toutes les 5 min, reprise avec attente croissante.
+  Réception dans jeebusd : `jeebusd::v5Push()` via `ebusd_callback.php`, mêmes
+  commandes que le flux d'ebusd. Tous les messages vus testés (filtre `*`) :
+  96 commandes mises à jour ; les seules introuvables sont des messages
+  qu'ebusd n'a jamais décodés (aucune commande créée).
+- **Défauts trouvés en testant, et corrigés** :
+  - **Pile du serveur HTTP** : il ne restait que 100 octets libres (décodage
+    de ~3 Ko sur la pile). Tampons déplacés en statique.
+  - **Coût du décodage** : il était en n² (6 à 10 ms par message), il passe à
+    ~0,9 ms.
+  - **Lots de 10 lectures de jeebusd** : 4 requêtes sur 10 échouaient.
+    L'ESP-IDF coupe les connexions en trop au lieu de les mettre en file, et
+    `curl_multi` réutilisait une connexion fermée. Corrections : chaque
+    réponse annonce `Connection: close` et ferme sa connexion, plus d'éviction
+    de session, et jeebusd ouvre 4 connexions à la fois au plus.
+  - **`GET /defs`** revalidait l'autre paquet (SHA-256) en tenant le verrou,
+    d'où des mises à jour du cache sautées. La validation se fait maintenant
+    hors verrou, et son résultat est gardé.
+  - **Délai d'envoi** : Jeedom a mis plus de 4 s sur un gros lot ; le délai
+    passe à 10 s.
+  - **Date ou heure absente** : rendue comme ebusd (`-.-.-`).
+- Revue GPT-6 : `docs/revues/2026-12-10_gpt6_e4.md` et son suivi.
+- **Erreurs de bus** : la chaudière envoie des B512 à 0x64 et 0x05 (adresses
+  sans équipement) pendant les épisodes de pompe. Ce n'est pas un défaut du
+  v5 : couper l'envoi n'y change rien, et le CRC est toujours valide. Les 8
+  derniers télégrammes en erreur sont désormais dans `/api/v1/metrics`.
+- Pile du bus (bibliothèque) : 812 octets libres au plus bas sur 2048, à
+  surveiller.
