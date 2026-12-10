@@ -15,6 +15,9 @@
 namespace ebus {
 class Controller;
 }
+namespace observe {
+struct LogEntry;
+}
 
 namespace app {
 
@@ -61,6 +64,13 @@ void netStart();
 void consoleStart();
 void httpStart();
 bool wifiConnected();
+
+// applog.cpp : journal interne (anneau RAM + copie RTC)
+void logInit();                      // tout premier appel d'app_main
+void logSkipTask(const char* name);  // tache dont la pile est trop juste
+uint32_t logNext();
+uint32_t logFirst();
+bool logGet(uint32_t i, observe::LogEntry& out);
 
 // ota.cpp
 void otaInit();

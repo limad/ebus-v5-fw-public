@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ebus-v5</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#1d232b;--mute:#69737f;--card:#fff;--line:#e1e5ea;--acc:#1f6feb;--ok:#1a7f37;--warn:#9a6700;--err:#cf222e;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1318;--fg:#e2e7ed;--mute:#8b96a3;--card:#171c23;--line:#29313b;--acc:#4c9aff;--ok:#3fb950;--warn:#d29922;--err:#f85149}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+header b{font-size:16px}
+#ver{color:var(--mute);font:12px var(--mono)}
+nav{display:flex;gap:4px;margin-left:auto}
+nav a{padding:6px 12px;border-radius:6px;color:var(--fg);text-decoration:none}
+nav a.on{background:var(--acc);color:#fff}
+main{padding:16px;max-width:1200px;margin:0 auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.card h3{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px}
+.kv span:nth-child(odd){color:var(--mute)}
+.kv span:nth-child(even){font-variant-numeric:tabular-nums;text-align:right}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.err{color:var(--err)}.mute{color:var(--mute)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:currentColor}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{color:var(--mute);font-weight:600;cursor:pointer;white-space:nowrap;position:sticky;top:0;background:var(--card)}
+td.hex{font-family:var(--mono);word-break:break-all}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+button{cursor:pointer}button.pri{background:var(--acc);border-color:var(--acc);color:#fff}button.dan{color:var(--err);border-color:var(--err)}
+button:disabled{opacity:.5;cursor:default}
+#log{font:12px/1.5 var(--mono);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px;height:calc(100vh - 190px);overflow:auto;white-space:pre-wrap;word-break:break-word}
+#log .p{opacity:.55}#log .E{color:var(--err)}#log .W{color:var(--warn)}#log .D,#log .V{color:var(--mute)}
+#log .gap{color:var(--warn);font-style:italic}
+progress{width:100%;height:10px}
+.msg{margin-top:8px;min-height:1.4em}
+.tbl{overflow:auto;max-height:calc(100vh - 190px);background:var(--card);border:1px solid var(--line);border-radius:8px}
+small{color:var(--mute)}
+</style>
+</head>
+<body>
+<header><b>ebus-v5</b><span id="ver"></span><span id="conn" class="mute"></span>
+<nav><a href="#etat">État</a><a href="#bus">Bus</a><a href="#journal">Journal</a><a href="#maintenance">Maintenance</a></nav></header>
+<main id="main"></main>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const api=async(p,o)=>{const r=await fetch("/api/v1"+p,Object.assign({cache:"no-store"},o));let j=null;try{j=await r.json()}catch(e){}if(!r.ok)throw Object.assign(new Error((j&&j.error)||r.status),{code:j&&j.error,status:r.status});return j};
+const dur=s=>{s=Math.floor(s);const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60),x=s%60,p=n=>String(n).padStart(2,"0");return(d?d+" j ":"")+p(h)+":"+p(m)+":"+p(x)};
+const ago=ms=>ms==null?"—":ms<1000?ms+" ms":ms<60000?(ms/1000).toFixed(1)+" s":dur(ms/1000);
+const kb=n=>(n/1024).toFixed(1)+" Ko";
+const ADDR={"03":"chaudière (maître)","08":"chaudière","10":"MiGo","15":"MiGo (esclave)","31":"box ebusd","36":"box (esclave)","fe":"diffusion","37":"v5 (réservé)"};
+const who=h=>ADDR[h]?`${h} <small>${ADDR[h]}</small>`:h;
+const kv=rows=>`<div class="kv">${rows.map(([k,v])=>`<span>${k}</span><span>${v}</span>`).join("")}</div>`;
+const yes=(b,t="oui",f="non",bad="err")=>b?`<span class="ok">${t}</span>`:`<span class="${bad}">${f}</span>`;
+let timer=null,status=null;
+function every(ms,fn){clearInterval(timer);fn();timer=setInterval(fn,ms)}
+async function refreshStatus(){try{status=await api("/status");$("#ver").textContent=status.build.version+" · "+(status.ebus.listen_only?"écoute seule":"normal");$("#conn").textContent=""}catch(e){$("#conn").innerHTML='<span class="err">injoignable</span>'}return status}
+
+/* ---- État ---- */
+async function pageEtat(){
+  const m=$("#main");
+  every(2000,async()=>{
+    const s=await refreshStatus();if(!s)return;let f={};try{f=(await api("/metrics")).fw||{}}catch(e){}
+    const e=s.ebus,rx=e.rx||{},t=e.tasks||{};
+    const ek=Object.entries(f.errors_by_kind||{}).map(([k,v])=>`${esc(k)} ${v}`).join(", ")||"aucune";
+    m.innerHTML=`<div class="grid">
+    <div class="card"><h3>Bus eBUS</h3>${kv([
+      ["Signal",e.signal?'<span class="ok"><i class="dot"></i>présent</span>':'<span class="err"><i class="dot"></i>absent</span>'],
+      ["Dernier SYN",ago(e.last_syn_age_ms)],["Télégrammes",e.telegrams],["Erreurs",e.errors?`<span class="warn">${e.errors}</span>`:0],
+      ["Par type",`<small>${ek}</small>`],["Pertes (firmware / bibl.)",`${f.queue_dropped??"—"} / ${f.lib_queue_dropped??"—"}`],
+      ["Mode",e.listen_only?"écoute seule (aucune émission)":"normal"]])}</div>
+    <div class="card"><h3>Ligne RX</h3>${kv([
+      ["Polarité",rx.inverted?"inversée (auto)":"normale"],["Bas au démarrage",(rx.boot_low_permille/10).toFixed(1)+" %"],
+      ["Bas (10 s)",rx.low_pct+" %"],["Niveau",rx.level]])}</div>
+    <div class="card"><h3>Secours</h3>${kv([
+      ["État",esc(s.rescue.state)],["Raison",esc(s.rescue.reason)],["Armé",yes(s.rescue.armed,"OUI","non","mute")],["Simulation",s.rescue.simulation?"oui":"non"]])}</div>
+    <div class="card"><h3>Système</h3>${kv([
+      ["En marche depuis",dur(s.uptime)],["Dernier reset",esc(s.resetCause)],["Tas libre",kb(s.heap.free)+` <small>min ${kb(s.heap.min)}</small>`],
+      ["Partition",esc(s.ota.partition)+(s.ota.pending?' <span class="warn">à l’essai</span>':"")],["Puce",esc(s.chip.model)+" rév. "+s.chip.revision],["Identifiant",esc(s.id)]])}</div>
+    <div class="card"><h3>Wi-Fi</h3>${kv([
+      ["Connecté",yes(s.sta.connected)],["Réseau",esc(s.sta.ssid||"—")],["Signal",s.sta.rssi!=null?s.sta.rssi+" dBm":"—"],["Nom",esc(s.hostname)]])}</div>
+    <div class="card"><h3>Tâches (pile libre au plus bas)</h3>${kv([
+      ["Bibliothèque",yes(e.threads_ok,"en marche","ARRÊTÉE")],["ebus_bus",e.stack_free.bus+" o"],["ebus_reactor",e.stack_free.reactor+" o"],
+      ...Object.entries(t).map(([k,v])=>[esc(k),v+" o"])])}</div>
+    </div><p><small>Version ${esc(s.build.version)} · compilée ${esc(s.build.date)} · ESP-IDF ${esc(s.build.idf)}</small></p>`;
+  });
+}
+
+/* ---- Bus ---- */
+let busSort={k:"last",d:-1},busFilter="";
+async function pageBus(){
+  const m=$("#main");
+  m.innerHTML=`<div class="bar"><input id="flt" placeholder="filtrer (hex, adresse…)" size="28" value="${esc(busFilter)}"><span id="bsum" class="mute"></span></div><div class="tbl"><table><thead><tr>
+  <th data-k="qq">De</th><th data-k="zz">Vers</th><th data-k="pbsb">PB SB</th><th data-k="data">Données</th><th data-k="slave">Réponse</th><th data-k="count">Nb</th><th data-k="last">Vu il y a</th></tr></thead><tbody id="bt"></tbody></table></div>`;
+  $("#flt").oninput=e=>{busFilter=e.target.value.toLowerCase();draw()};
+  m.querySelectorAll("th").forEach(th=>th.onclick=()=>{const k=th.dataset.k;busSort=busSort.k===k?{k,d:-busSort.d}:{k,d:k==="count"||k==="last"?-1:1};draw()});
+  let rows=[],now=0,info="";
+  function draw(){
+    const f=busFilter.replace(/\s/g,"");
+    const list=rows.filter(r=>!f||(r.qq+r.zz+r.pbsb+r.data+r.slave+(ADDR[r.qq]||"")+(ADDR[r.zz]||"")).toLowerCase().includes(f));
+    list.sort((a,b)=>{const x=a[busSort.k],y=b[busSort.k];return(x<y?-1:x>y?1:0)*busSort.d});
+    $("#bt").innerHTML=list.map(r=>`<tr><td>${who(r.qq)}</td><td>${who(r.zz)}</td><td class="hex">${r.pbsb}</td><td class="hex">${r.data}</td><td class="hex">${r.slave||'<span class="mute">—</span>'}</td><td class="n">${r.count}</td><td class="n">${ago(now-r.last)}</td></tr>`).join("");
+    $("#bsum").textContent=`${list.length} / ${rows.length} entrées · ${info}`;
+  }
+  every(3000,async()=>{
+    try{const d=await api("/seen");now=d.now_ms;info=`${d.total} télégrammes`+(d.overflow?` · ${d.overflow} hors table`:"");
+      rows=d.entries.map(e=>{const h=e.master;return{qq:h.slice(0,2),zz:h.slice(2,4),pbsb:h.slice(4,6)+" "+h.slice(6,8),data:h.slice(10),slave:e.slave.slice(2),count:e.count,last:e.last_ms}});draw()}catch(e){$("#bsum").textContent="injoignable"}
+  });
+}
+
+/* ---- Journal ---- */
+const J={next:null,lines:[],follow:true,level:"I"};
+const LV={E:0,W:1,I:2,D:3,V:4};
+function pageJournal(){
+  const m=$("#main");
+  m.innerHTML=`<div class="bar"><select id="lv"><option value="E">erreurs</option><option value="W">+ avertissements</option><option value="I">+ infos</option><option value="V">tout</option></select>
+  <label><input type="checkbox" id="fol"> suivre</label><button id="dl">Télécharger</button><span id="lsum" class="mute"></span></div><div id="log"></div>`;
+  $("#lv").value=J.level;$("#fol").checked=J.follow;
+  $("#lv").onchange=e=>{J.level=e.target.value;render()};$("#fol").onchange=e=>{J.follow=e.target.checked};
+  $("#dl").onclick=()=>{const t=J.lines.map(fmt).join("\n");const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([t],{type:"text/plain"}));a.download="ebus-v5-journal.txt";a.click();URL.revokeObjectURL(a.href)};
+  const fmt=l=>l.gap?`--- ${l.gap} ---`:`${l.prev?"[avant reset] ":""}${(l.t/1000).toFixed(3).padStart(10)} ${l.l} ${l.g}: ${l.m}`;
+  function line(l){const d=document.createElement("div");d.className=l.gap?"gap":(l.l+(l.prev?" p":""));d.textContent=fmt(l);return d}
+  function show(l){return l.gap||LV[l.l]<=LV[J.level]}
+  function render(){const b=$("#log");b.textContent="";J.lines.filter(show).forEach(l=>b.appendChild(line(l)));if(J.follow)b.scrollTop=b.scrollHeight}
+  render();
+  every(2000,async()=>{
+    try{
+      let d=await api("/log"+(J.next!=null?"?from="+J.next+"&max=100":"?max=100"));
+      if(J.next!=null&&d.total<J.next){J.lines.push({gap:"redémarrage du v5"});J.next=null;d=await api("/log?max=100")}
+      const add=[];
+      if(J.next!=null&&d.first>J.next)add.push({gap:`${d.first-J.next} ligne(s) perdue(s)`});
+      add.push(...d.entries);J.next=d.to;
+      if(add.length){J.lines.push(...add);if(J.lines.length>2000)J.lines.splice(0,J.lines.length-2000);
+        const b=$("#log");if(!b)return;add.filter(show).forEach(l=>b.appendChild(line(l)));if(J.follow)b.scrollTop=b.scrollHeight}
+      $("#lsum").textContent=`${J.lines.length} lignes (n° ${d.first} à ${d.total-1} sur le v5)`;
+    }catch(e){$("#lsum").textContent="injoignable"}
+  });
+}
+
+/* ---- Maintenance ---- */
+const OTAERR={token:"jeton refusé",listen_only_required:"image refusée : ce v5 est en écoute seule, l’image doit l’être aussi (-lo)",wrong_project:"ce n’est pas une image ebus-v5-fw",
+  invalid_or_unsigned:"image non signée ou invalide (signature refusée)",not_an_app:"ce n’est pas une image d’application ESP32",size:"image trop grande pour la partition",busy:"une mise à jour est déjà en cours",
+  transfer:"transfert interrompu",write:"écriture en flash impossible",begin:"démarrage de la mise à jour impossible",boot:"bascule de partition impossible",memory:"mémoire insuffisante",partition:"aucune partition disponible"};
+const tok=()=>sessionStorage.getItem("tok")||"";
+function pageMaintenance(){
+  clearInterval(timer);
+  const m=$("#main");
+  m.innerHTML=`<div class="grid">
+  <div class="card"><h3>Jeton</h3><p><small>Exigé pour la mise à jour et le redémarrage. Gardé seulement dans cet onglet.</small></p>
+  <div class="bar"><input type="password" id="tk" placeholder="jeton" autocomplete="off" size="30"><button id="tks">Retenir</button><button id="tkc">Oublier</button></div><div id="tkm" class="mute"></div></div>
+  <div class="card"><h3>Mise à jour du firmware</h3><p><small>Image signée <code>ebus-v5-fw-signed.bin</code>. Après redémarrage, elle reste à l’essai et n’est validée qu’après 60 s de bon fonctionnement ; sinon le v5 revient tout seul à l’ancienne.</small></p>
+  <div class="bar"><input type="file" id="fw" accept=".bin"></div><div id="fwi" class="mute"></div>
+  <div class="bar"><button class="pri" id="up" disabled>Installer</button></div><progress id="pg" value="0" max="1" hidden></progress><div id="upm" class="msg"></div></div>
+  <div class="card"><h3>Redémarrage</h3><p><small>Le bus n’est pas perturbé : le v5 ne fait qu’écouter.</small></p><button class="dan" id="rb">Redémarrer le v5</button><div id="rbm" class="msg"></div></div>
+  </div>`;
+  const tkm=()=>{$("#tkm").textContent=tok()?"jeton retenu pour cet onglet":"aucun jeton retenu"};tkm();
+  $("#tks").onclick=()=>{sessionStorage.setItem("tok",$("#tk").value.trim());$("#tk").value="";tkm()};
+  $("#tkc").onclick=()=>{sessionStorage.removeItem("tok");tkm()};
+  let file=null;
+  $("#fw").onchange=async e=>{
+    file=e.target.files[0];$("#up").disabled=true;$("#upm").textContent="";if(!file)return;
+    const b=new Uint8Array(await file.slice(0,112).arrayBuffer());const str=(a,z)=>new TextDecoder().decode(b.slice(a,z)).replace(/\0.*$/s,"");
+    const ok=b[0]===0xE9&&b[32]===0x32&&b[33]===0x54&&b[34]===0xCD&&b[35]===0xAB;
+    const ver=str(48,80),proj=str(80,112);
+    const lo=ver.endsWith("-lo");const need=status&&status.ebus.listen_only;
+    $("#fwi").innerHTML=ok?`version <b>${esc(ver)}</b> · projet ${esc(proj)} · ${kb(file.size)}`+(need&&!lo?' <span class="err">— variante émettrice, sera refusée</span>':""):'<span class="err">ce fichier n’est pas une image d’application ESP32</span>';
+    $("#up").disabled=!ok;
+  };
+  $("#up").onclick=()=>{
+    if(!file)return;if(!tok()){$("#upm").innerHTML='<span class="err">retiens d’abord le jeton</span>';return}
+    const old=status&&status.build.version;$("#up").disabled=true;const pg=$("#pg");pg.hidden=false;pg.value=0;$("#upm").textContent="envoi…";
+    const x=new XMLHttpRequest();x.open("POST","/api/v1/ota");x.setRequestHeader("Authorization","Bearer "+tok());x.setRequestHeader("Content-Type","application/octet-stream");
+    x.upload.onprogress=e=>{if(e.lengthComputable){pg.value=e.loaded/e.total;$("#upm").textContent=`envoi ${Math.round(100*e.loaded/e.total)} %`}};
+    x.onerror=()=>{$("#upm").innerHTML='<span class="err">envoi interrompu</span>';$("#up").disabled=false};
+    x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(e){}
+      if(x.status!==200||!j.ok){$("#upm").innerHTML=`<span class="err">${esc(OTAERR[j.error]||j.error||("erreur "+x.status))}</span>`;$("#up").disabled=false;return}
+      $("#upm").textContent="image acceptée et vérifiée, redémarrage…";waitBoot(old)};
+    x.send(file);
+  };
+  async function waitBoot(old){
+    const t0=Date.now();
+    const tick=async()=>{let s=null;try{s=await api("/status")}catch(e){}
+      if(s&&s.build.version&&(s.build.version!==old||s.uptime<120)&&s.uptime<600){
+        if(!s.ota.pending){$("#upm").innerHTML=`<span class="ok">mise à jour validée : ${esc(s.build.version)} sur ${esc(s.ota.partition)}</span>`;$("#up").disabled=false;refreshStatus();return}
+        $("#upm").textContent=`${s.build.version} à l’essai sur ${s.ota.partition} (${s.uptime} s)…`}
+      else $("#upm").textContent="redémarrage en cours…";
+      if(Date.now()-t0>300000){$("#upm").innerHTML='<span class="err">pas de confirmation après 5 min : vérifie l’état</span>';$("#up").disabled=false;return}
+      setTimeout(tick,3000)};
+    setTimeout(tick,4000);
+  }
+  $("#rb").onclick=async()=>{
+    if(!tok()){$("#rbm").innerHTML='<span class="err">retiens d’abord le jeton</span>';return}
+    if(!confirm("Redémarrer le v5 ?"))return;
+    try{await api("/reboot",{method:"POST",headers:{Authorization:"Bearer "+tok()}});$("#rbm").textContent="redémarrage demandé"}
+    catch(e){$("#rbm").innerHTML=`<span class="err">${esc(e.code==="token"?"jeton refusé":e.message)}</span>`}
+  };
+}
+
+const PAGES={etat:pageEtat,bus:pageBus,journal:pageJournal,maintenance:pageMaintenance};
+function route(){const p=(location.hash||"#etat").slice(1);const f=PAGES[p]||pageEtat;document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.getAttribute("href")==="#"+(PAGES[p]?p:"etat")));clearInterval(timer);$("#main").innerHTML="";f()}
+addEventListener("hashchange",route);refreshStatus();route();
+</script>
+</body>
+</html>

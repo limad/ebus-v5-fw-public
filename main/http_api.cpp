@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// API HTTP en lecture seule (E1) : /api/v1/status, /api/v1/seen,
-// /api/v1/metrics. Aucune route d'ecriture n'existe dans cette version.
+// API HTTP : /api/v1/status, /seen, /metrics, /log en lecture ; IHM
+// embarquee sur / ; OTA et redemarrage (avec jeton) dans ota.cpp.
 #include <cinttypes>
+#include <cstdlib>
 #include <cstring>
 
 #include "esp_app_desc.h"
@@ -13,11 +14,14 @@
 #include "esp_netif.h"
 #include "esp_system.h"
 #include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "sdkconfig.h"
 
 #include <ebus/controller.hpp>
 
 #include "observe/json_out.hpp"
+#include "observe/log_ring.hpp"
 #include "shared.hpp"
 
 #if CONFIG_EBUS_V5_LISTEN_ONLY
@@ -153,6 +157,13 @@ esp_err_t getStatus(httpd_req_t* req) {
   j.key("threads_ok").boolean(threads_ok);
   j.key("stack_free").open('{').key("bus").num(static_cast<int>(bus_free));
   j.key("reactor").num(static_cast<int>(reactor_free)).close('}');
+  // Pile libre au plus bas (octets) des autres taches qui ecrivent au journal.
+  j.key("tasks").open('{');
+  for (const char* name : {"main", "sys_evt", "httpd", "esp_timer", "tiT", "wifi"}) {
+    TaskHandle_t t = xTaskGetHandle(name);
+    if (t) j.key(name).num(static_cast<uint32_t>(uxTaskGetStackHighWaterMark(t)));
+  }
+  j.close('}');
   j.key("signal").boolean(synRecent(now));
   j.key("last_syn_age_ms");
   if (syn) j.num(now > syn ? now - syn : 0); else j.null();
@@ -244,6 +255,57 @@ esp_err_t getMetrics(httpd_req_t* req) {
   return finish(req, j);
 }
 
+// ?from=N&max=M : lignes a partir du numero N (par defaut la plus ancienne
+// encore presente), M au plus (50 par defaut, 100 au plus).
+esp_err_t getLog(httpd_req_t* req) {
+  begin(req);
+  uint32_t from = logFirst();
+  uint32_t max = 50;
+  char q[48];
+  if (httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK) {
+    char v[12];
+    if (httpd_query_key_value(q, "from", v, sizeof v) == ESP_OK)
+      from = static_cast<uint32_t>(strtoul(v, nullptr, 10));
+    if (httpd_query_key_value(q, "max", v, sizeof v) == ESP_OK)
+      max = static_cast<uint32_t>(strtoul(v, nullptr, 10));
+  }
+  if (max == 0 || max > 100) max = 100;
+  const uint32_t first = logFirst();
+  const uint32_t next = logNext();
+  if (from < first) from = first;
+  observe::JsonOut j(s_buf, sizeof s_buf, &sink, req);
+  j.open('{').key("first").num(first).key("total").num(next);
+  j.key("entries").open('[');
+  uint32_t i = from;
+  for (uint32_t n = 0; i < next && n < max && j.ok(); ++i, ++n) {
+    observe::LogEntry e;
+    if (!logGet(i, e)) continue;  // ecrasee entre-temps
+    const char lvl[2] = {e.level, 0};
+    j.open('{').key("i").num(e.index).key("t").num(e.ms);
+    j.key("l").str(lvl).key("g").str(e.tag).key("m").str(e.msg);
+    if (e.flags & observe::kPrevBoot) j.key("prev").boolean(true);
+    j.close('}');
+  }
+  j.close(']').key("to").num(i).close('}');
+  return finish(req, j);
+}
+
+extern const uint8_t kIndexGzStart[] asm("_binary_index_html_gz_start");
+extern const uint8_t kIndexGzEnd[] asm("_binary_index_html_gz_end");
+
+esp_err_t getIndex(httpd_req_t* req) {
+  httpd_resp_set_type(req, "text/html; charset=utf-8");
+  httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+  return httpd_resp_send(req, reinterpret_cast<const char*>(kIndexGzStart),
+                         kIndexGzEnd - kIndexGzStart);
+}
+
+esp_err_t getFavicon(httpd_req_t* req) {
+  httpd_resp_set_status(req, "204 No Content");
+  return httpd_resp_send(req, nullptr, 0);
+}
+
 }  // namespace
 
 void httpStart() {
@@ -251,7 +313,7 @@ void httpStart() {
   cfg.max_open_sockets = 3;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 6144;
-  cfg.max_uri_handlers = 6;
+  cfg.max_uri_handlers = 10;
   cfg.recv_wait_timeout = 10;  // s : envoi d'une image par le reseau
   httpd_handle_t server = nullptr;
   if (httpd_start(&server, &cfg) != ESP_OK) {
@@ -265,10 +327,16 @@ void httpStart() {
        .user_ctx = nullptr},
       {.uri = "/api/v1/metrics", .method = HTTP_GET, .handler = &getMetrics,
        .user_ctx = nullptr},
+      {.uri = "/api/v1/log", .method = HTTP_GET, .handler = &getLog,
+       .user_ctx = nullptr},
+      {.uri = "/", .method = HTTP_GET, .handler = &getIndex,
+       .user_ctx = nullptr},
+      {.uri = "/favicon.ico", .method = HTTP_GET, .handler = &getFavicon,
+       .user_ctx = nullptr},
   };
   for (const auto& u : uris) httpd_register_uri_handler(server, &u);
   otaRegister(server);
-  ESP_LOGI(TAG, "API sur le port %d (lecture ; OTA et redemarrage avec jeton)",
+  ESP_LOGI(TAG, "IHM et API sur le port %d (OTA et redemarrage avec jeton)",
            cfg.server_port);
 }
 

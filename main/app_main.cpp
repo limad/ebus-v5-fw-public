@@ -206,11 +206,12 @@ bool synRecent(uint64_t now_ms) {
 }  // namespace app
 
 extern "C" void app_main() {
+  app::logInit();
 #if CONFIG_EBUS_V5_LISTEN_ONLY
-  ESP_LOGI(TAG, "ebus-v5-fw E1, variante LISTEN_ONLY (RX IO%d, TX non configure)",
+  ESP_LOGI(TAG, "ebus-v5-fw, variante LISTEN_ONLY (RX IO%d, TX non configure)",
            CONFIG_EBUS_V5_RX_GPIO);
 #else
-  ESP_LOGW(TAG, "ebus-v5-fw E1, variante normale : bus NON demarre");
+  ESP_LOGW(TAG, "ebus-v5-fw, variante normale : bus NON demarre");
 #endif
   ledInit();
   static StaticSemaphore_t mtx_buf;
@@ -240,6 +241,8 @@ extern "C" void app_main() {
   static ebus::Controller controller;
   if (startListening(controller, rx_inv)) {
     s_controller = &controller;
+    // Pile de ebus_bus trop juste pour formater une ligne de journal.
+    app::logSkipTask("ebus_bus");
     app::Lock l;
     s_shared.bus_started = true;
   } else {

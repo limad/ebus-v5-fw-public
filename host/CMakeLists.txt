@@ -82,7 +82,7 @@ endif()
 
 # Niveau 1 : observation (table /seen) et JSON borne.
 add_subdirectory("${ROOT}/components/observe" observe)
-add_executable(test_observe "${ROOT}/test/test_observe.cpp")
+add_executable(test_observe "${ROOT}/test/test_observe.cpp" "${ROOT}/test/test_log_ring.cpp")
 target_link_libraries(test_observe PRIVATE observe Catch2::Catch2WithMain)
 target_compile_options(test_observe PRIVATE -Wall -Wextra -Werror)
 catch_discover_tests(test_observe)
