@@ -34,6 +34,7 @@ void otaRegister(httpd_handle_t server);   // ota.cpp
 void defsRegister(httpd_handle_t server);  // defs_store.cpp
 void pushRegister(httpd_handle_t server);  // push.cpp
 void trafficRegister(httpd_handle_t server);  // traffic.cpp
+void accessRegister(httpd_handle_t server);   // access.cpp
 namespace {
 
 constexpr const char* TAG = "http";
@@ -110,7 +111,14 @@ esp_err_t dispatch(httpd_req_t* req) {
   // Annonce la fermeture : un client (curl_multi de jeebusd) ne doit pas
   // reutiliser la connexion pour la requete suivante.
   httpd_resp_set_hdr(req, "Connection", "close");
-  const esp_err_t e = r->fn(req);
+  esp_err_t e;
+  if (accessAllowed(req)) {
+    e = r->fn(req);
+  } else {
+    httpd_resp_set_status(req, "403 Forbidden");
+    httpd_resp_set_type(req, "application/json");
+    e = httpd_resp_sendstr(req, "{\"error\":\"ip\"}");
+  }
   httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
   return e;
 }
@@ -198,7 +206,9 @@ esp_err_t getStatus(httpd_req_t* req) {
   j.key("rx").open('{').key("inverted").boolean(rx_inv);
   j.key("boot_low_permille").num(rx_boot);
   j.key("low_pct").num(static_cast<uint32_t>(rx_pct));
-  j.key("level").num(static_cast<uint32_t>(rx_lvl)).close('}');
+  j.key("level").num(static_cast<uint32_t>(rx_lvl)).key("glitch_filter");
+  accessStatus(j);
+  j.close('}');
   j.close('}');
   const esp_partition_t* run = esp_ota_get_running_partition();
   j.key("ota").open('{').key("partition").str(run ? run->label : "?");
@@ -466,6 +476,7 @@ void httpStart() {
   defsRegister(server);
   pushRegister(server);
   trafficRegister(server);
+  accessRegister(server);
   ESP_LOGI(TAG, "Interface web et API sur le port %d (mise à jour et redémarrage protégés par jeton)",
            cfg.server_port);
 }

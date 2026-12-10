@@ -9,6 +9,11 @@ connexions à la fois (jeebusd : `CURLMOPT_MAX_HOST_CONNECTIONS = 4`).
 
 Jeton : en-tête `Authorization: Bearer <jeton>` (fichier `keys/ota_token`).
 
+Liste d'adresses autorisées (`/access`) :
+- elle s'applique à toute requête, avant le jeton ; une adresse refusée reçoit 403 `{"error":"ip"}` ;
+- l'envoi vers Jeedom (push), qui part du v5, n'est pas concerné ;
+- si l'accès est perdu, taper `access clear` sur la console USB.
+
 ## Lecture (sans jeton)
 
 | Requête | Rôle |
@@ -21,6 +26,7 @@ Jeton : en-tête `Authorization: Bearer <jeton>` (fichier `keys/ota_token`).
 | `GET /values?from=` | messages vus, décodés, par pages de 10 (`more`) — IHM |
 | `GET /push` | configuration de l'envoi (URL sans sa requête), compteurs, coût du décodage |
 | `GET /traffic` | mesures M4/M5 : trafic par maître et par message (voir plus bas) |
+| `GET /access` | adresses autorisées, adresse du client, refus, état du filtre de glitch RX |
 
 ### Compatible micro-ebusd (client `microEbusdApi` de jeebusd)
 
@@ -48,6 +54,7 @@ Réponse d'un message : `{name, circuit, f, e, write, passive, zz, id, fields:[{
 | `POST /defs/rollback` | revient au paquet précédent |
 | `PUT /push` `{"url","enabled","gap","full","filter"}` | configure l'envoi vers Jeedom (champs absents inchangés) |
 | `POST /push/now` | envoi complet immédiat |
+| `PUT /access` `{"allow":"192.168.1.0/24,…","rx_glitch_filter":true}` | limite l'API et l'IHM à 4 réseaux IPv4 au plus (vide = tout le réseau) ; refusé (409 `lockout`) si la liste exclut le client qui l'envoie. `Content-Type: application/json` exigé |
 | `POST /traffic/reset` | recommence les mesures M4/M5 (`Content-Type: application/json` exigé) |
 | `PUT /log/level`, `POST /log/clear` | journal (`Content-Type: application/json` exigé) |
 | `POST /ota`, `POST /reboot` | mise à jour signée, redémarrage |

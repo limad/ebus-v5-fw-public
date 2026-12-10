@@ -17,6 +17,8 @@
 namespace ebus {
 class Controller;
 }
+struct httpd_req;
+typedef struct httpd_req httpd_req_t;
 namespace observe {
 struct LogEntry;
 class JsonOut;
@@ -113,6 +115,14 @@ void pushStatus(observe::JsonOut& j);
 void trafficInit();                 // apres l'ouverture de la NVS
 void trafficTick(uint64_t now_ms);  // a chaque tour de la boucle principale
 uint32_t epochS(uint64_t now_ms);   // heure reelle (s), 0 si inconnue
+
+// access.cpp : adresses autorisees, filtre de glitch RX
+void accessInit();  // apres la NVS et le demarrage du bus
+bool accessAllowed(httpd_req_t* req);
+void accessClear();  // console : `access clear`
+void accessStatus(observe::JsonOut& j);
+// push.cpp : valeur d'une cle d'un objet JSON plat (chaine ou litteral)
+bool jsonGetField(const char* body, const char* key, char* out, size_t cap, bool& is_str);
 
 // ota.cpp
 void otaInit();

@@ -224,10 +224,21 @@ void netStart() {
                                              &onEvent, nullptr));
   ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-  ESP_ERROR_CHECK(esp_wifi_start());
-  // Pas d'economie d'energie : latence des interruptions UART stable.
+  // Pas d'economie d'energie, des avant le demarrage du Wi-Fi : latence des
+  // interruptions UART et du reseau stable des la premiere connexion.
   if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK)
     ESP_LOGW(TAG, "Économie d'énergie Wi-Fi non désactivée : la latence réseau peut varier");
+  ESP_ERROR_CHECK(esp_wifi_start());
+}
+
+int cmdAccess(int argc, char** argv) {
+  if (argc == 2 && std::strcmp(argv[1], "clear") == 0) {
+    accessClear();
+    printf("liste d'adresses effacee : acces ouvert\n");
+    return 0;
+  }
+  printf("usage : access clear\n");
+  return 1;
 }
 
 void consoleStart() {
@@ -249,6 +260,9 @@ void consoleStart() {
       {.command = "ota",
        .help = "ota [status] | ota token JETON (16 a 64 car.) | ota clear",
        .hint = nullptr, .func = &cmdOta, .argtable = nullptr,
+       .func_w_context = nullptr, .context = nullptr},
+      {.command = "access", .help = "access clear : ouvre l'API a tout le reseau",
+       .hint = nullptr, .func = &cmdAccess, .argtable = nullptr,
        .func_w_context = nullptr, .context = nullptr},
       {.command = "reboot", .help = "redemarrer", .hint = nullptr,
        .func = &cmdReboot, .argtable = nullptr, .func_w_context = nullptr,

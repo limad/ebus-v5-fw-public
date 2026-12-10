@@ -217,6 +217,11 @@ function pageMaintenance(){
   <label for="pfl">Tout toutes les (s)</label><input id="pfl" type="number" min="10" max="65535">
   <label for="pe">Actif</label><span><input id="pe" type="checkbox"></span></div>
   <div class="bar" style="margin-top:8px"><button class="pri" id="psv">Enregistrer</button><button id="pnw">Envoyer maintenant</button></div><div id="psm" class="msg"></div></div>
+  <div class="card"><h3>Accès et filtre RX</h3><p><small>Adresses IPv4 autorisées à joindre l’interface et l’API (« 192.168.1.0/24, 192.168.1.89 », 4 au plus ; vide = tout le réseau). Une liste qui vous exclurait est refusée ; en dernier recours, <code>access clear</code> sur la console USB. Jeton exigé.</small></p>
+  <div id="acs" class="mute wrap">…</div>
+  <div class="form"><label for="aal">Autorisées</label><input id="aal" placeholder="toutes" autocomplete="off">
+  <label for="agf">Filtre de glitch RX</label><span><input id="agf" type="checkbox"> <small class="mute">écarte les pointes très courtes sur la ligne ; à comparer avec les erreurs du bus</small></span></div>
+  <p><button class="pri" id="asv">Enregistrer</button> <span id="asm"></span></p></div>
   <div class="card"><h3>Redémarrage</h3><p><small>Le bus n’est pas perturbé : le v5 ne fait qu’écouter.</small></p><button class="dan" id="rb">Redémarrer le v5</button><div id="rbm" class="msg"></div></div>
   </div>`;
   const tkm=()=>{$("#tkm").textContent=tok()?"jeton retenu pour cet onglet":"aucun jeton retenu"};tkm();
@@ -230,6 +235,9 @@ function pageMaintenance(){
   $("#psv").onclick=async()=>{const b={filter:$("#pf").value.trim(),gap:+$("#pg2").value,full:+$("#pfl").value,enabled:$("#pe").checked};const u=$("#pu").value.trim();if(u)b.url=u;
     try{pshow(await pcall("/push","PUT",b),true);$("#pu").value="";$("#psm").innerHTML='<span class="ok">enregistré</span>'}catch(e){$("#psm").innerHTML=`<span class="err">refusé : ${esc(PSE[e.code]||e.message)}</span>`}};
   $("#pnw").onclick=async()=>{try{await pcall("/push/now","POST");$("#psm").innerHTML='<span class="ok">envoi demandé</span>';setTimeout(()=>pload(false),2500)}catch(e){$("#psm").innerHTML=`<span class="err">refusé : ${esc(PSE[e.code]||e.message)}</span>`}};
+  const ashow=d=>{const f=d.rx_glitch_filter||{};$("#acs").innerHTML=`${d.allow?"limité à <code>"+esc(d.allow)+"</code>":"ouvert à tout le réseau"} · vous : ${esc(d.you||"?")} · ${d.refused} refus`+(d.last_refused?` (dernier : ${esc(d.last_refused)})`:"")+` · filtre RX ${f.active?'<span class="ok">actif</span>':(f.available?"inactif":"indisponible")}`;$("#aal").value=d.allow;$("#agf").checked=!!f.wanted};
+  api("/access").then(ashow).catch(()=>{$("#acs").textContent="injoignable"});
+  $("#asv").onclick=async()=>{try{ashow(await pcall("/access","PUT",{allow:$("#aal").value.trim(),rx_glitch_filter:$("#agf").checked}));$("#asm").innerHTML='<span class="ok">enregistré</span>'}catch(e){$("#asm").innerHTML=`<span class="err">refusé : ${esc({token:"jeton absent ou faux",lockout:"la liste vous exclurait",allow:"liste invalide"}[e.code]||e.message)}</span>`}};
   $("#tks").onclick=()=>{sessionStorage.setItem("tok",$("#tk").value.trim());$("#tk").value="";tkm()};
   $("#tkc").onclick=()=>{sessionStorage.removeItem("tok");tkm()};
   let file=null;

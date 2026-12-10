@@ -4,6 +4,15 @@ Question posée : quand aucun régulateur n'écrit `SetModeOverride` (B510), le 
 
 **Conclusion proposée** : jamais par défaut. Par défaut, le v5 **observe et alerte**. Écrire reste une option, activée explicitement, réservée aux installations décrites par un profil et vérifiées automatiquement, et seulement après les mesures listées au §6.
 
+
+> **Décision du 2026-12-10** : à terme, le v5 et jeebusd **remplacent le MiGo** (mode principal). La cohabitation avec le MiGo, décrite ici sous le nom de secours (prise de relais à son silence), devient le **mode combiné, en option**.
+>
+> - Les risques R1 à R15 valent pour les deux modes, sauf ceux propres à la cohabitation, comme R9 (conflit avec un régulateur vivant).
+> - M1, M2 et M3 servent aux deux modes.
+> - M4 sert surtout au mode combiné.
+> - M5 sert aux deux : un maître inconnu qui écrit B5xx doit bloquer toute écriture.
+> - Références pour le mode principal : thriftherm et hestiaworks (`jeebusd/docs/comparatif_esp-ebus-firmware_2026-12-10.md`, §8).
+
 ## 1. Ce que commande B510 (`08 B510 00`, 9 octets)
 
 Définition ebusd : `hcmode, flowtempdesired, hwctempdesired, hwcflowtempdesired, IGN, disablehc|disablehwctapping|escboostoff, IGN, remoteControlHcPump|releaseBackup|releaseCooling`.

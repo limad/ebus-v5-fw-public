@@ -339,6 +339,7 @@ extern "C" void app_main() {
   app::netStart();
   app::defsInit();
   app::trafficInit();
+  app::accessInit();
   app::httpStart();
   app::pushStart();
   app::consoleStart();

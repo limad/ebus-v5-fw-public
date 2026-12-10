@@ -453,6 +453,10 @@ esp_err_t postNow(httpd_req_t* req) {
 
 }  // namespace
 
+bool jsonGetField(const char* body, const char* key, char* out, size_t cap, bool& is_str) {
+  return jsonField(body, key, out, cap, is_str);
+}
+
 void pushStatus(observe::JsonOut& j) {
   Config c;
   Stats st;
